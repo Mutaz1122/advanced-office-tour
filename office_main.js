@@ -1,8 +1,13 @@
 // Advanced Petrochemical office — both floors in one walk. Each floor is its own baked model in its own DWG frame;
 // the player lives in the ground-floor frame, the first floor sits at +4.50 m and its frame is shifted by META.ffdx.
-import * as THREE from 'three';
+import * as THREE from './lib/three.module.js';
 import { GLTFLoader } from './lib/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from './lib/addons/loaders/DRACOLoader.js';
+// phones (iPhone Safari above all) get a lighter build: half-size lightmaps, 512 px textures; errors show on the entry screen instead of a blank page
+const MOB = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+const fail = msg => { const el = document.getElementById('pct'); if (el) { el.textContent = msg; el.style.color = '#e8b4a0'; } };
+addEventListener('error', e => fail('تعذّر التحميل: ' + (e.message || 'خطأ')));
+addEventListener('unhandledrejection', e => fail('تعذّر التحميل: ' + ((e.reason && e.reason.message) || e.reason || 'خطأ')));
 const prog = document.getElementById('prog'), pct = document.getElementById('pct'); const setProg = f => { prog.style.width = Math.round(f * 100) + '%'; pct.textContent = Math.round(f * 100) + '%'; };
 const SUF = new URLSearchParams(location.search).get('d'); const DS = SUF ? '_' + SUF : '';        // ?d=r1 -> trial bakes in vg_r1/, vf_r1/
 const LV = { g: { D: `vg${DS}/`, info: 'gf_info.json', z: 0, name: 'الدور الأرضي' }, f: { D: `vf${DS}/`, info: 'ff_info.json', z: 4.5, name: 'الدور الأول' } };
@@ -13,6 +18,7 @@ for (const k in LV) {
 }
 // ---------------------------------------------------------------- renderer
 const canvas = document.createElement('canvas'); document.body.prepend(canvas);
+canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); fail('ذاكرة الرسوم في الجهاز امتلأت — أعد فتح الصفحة'); document.getElementById('veil').classList.remove('off'); });
 const glp = canvas.getContext('webgl2'); const dbg = glp && glp.getExtension('WEBGL_debug_renderer_info');
 const GPU = dbg ? glp.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : ''; const HI = /nvidia|radeon rx|geforce|apple m\d/i.test(GPU);
 const renderer = new THREE.WebGLRenderer({ canvas, context: glp, antialias: HI, powerPreference: 'high-performance' });
@@ -40,7 +46,14 @@ const GLASS = glassMat(false), FROST = glassMat(true);
 const DOORS = [];
 for (const k of ['g', 'f']) {
   const L = LV[k], META = L.META, K = META.K; L.LM = {};
-  await Promise.all(Object.keys(META.groups).filter(g => META.groups[g]).map(g => loadTex(`${L.D}lm_${g}.jpg${L.Q}`).then(t => { t.channel = 1; L.LM[g] = t; }).catch(() => 0)));
+  await Promise.all(Object.keys(META.groups).filter(g => META.groups[g]).map(g => loadTex(`${L.D}lm_${g}${MOB ? '_m' : ''}.jpg${L.Q}`).then(t => { t.channel = 1; L.LM[g] = t; }).catch(() => 0)));
+  if (MOB) {                                     // textures down to 512 px before they reach the GPU
+    const seen = new Set();
+    L.gltf.scene.traverse(o => { if (!o.isMesh) return; for (const m of (Array.isArray(o.material) ? o.material : [o.material])) for (const k of ['map', 'emissiveMap']) {
+      const t = m[k]; if (!t || seen.has(t) || !t.image) continue; seen.add(t); const im = t.image, w = im.width, h = im.height, sc = 512 / Math.max(w, h);
+      if (sc >= 1) continue; const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w * sc)); c.height = Math.max(1, Math.round(h * sc));
+      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); if (im.close) im.close(); t.image = c; t.needsUpdate = true; } });
+  }
   const root = L.gltf.scene; L.root = root; scene.add(root); root.position.set(-L.dx, L.z, 0); root.updateMatrixWorld(true);
   const PER = new Map(); const own = (m, grp) => { const key = m.uuid + '|' + grp; if (!PER.has(key)) PER.set(key, m.clone()); return PER.get(key); };
   const vcol = m => { const b = new THREE.MeshBasicMaterial({ map: m.map || null, color: (m.color ? m.color.clone() : new THREE.Color(1, 1, 1)).multiplyScalar(K), vertexColors: true,
@@ -191,10 +204,10 @@ canvas.addEventListener('pointerdown', e => {
   hideHint();
   if (e.pointerType === 'touch' && e.clientX < innerWidth * .45 && J.id === null) {          // floating joystick under the thumb
     J.id = e.pointerId; J.cx = e.clientX; J.cy = e.clientY; J.t = performance.now(); J.mx = 0; J.x = J.y = 0;
-    joy.style.left = J.cx + 'px'; joy.style.top = J.cy + 'px'; knob.style.transform = ''; joy.classList.add('on'); canvas.setPointerCapture(e.pointerId); stopAuto(); return;
+    joy.style.left = J.cx + 'px'; joy.style.top = J.cy + 'px'; knob.style.transform = ''; joy.classList.add('on'); try { canvas.setPointerCapture(e.pointerId); } catch (_) {} stopAuto(); return;
   }
   if (drag) return;
-  drag = { x: e.clientX, y: e.clientY, id: e.pointerId, t: performance.now(), mx: 0 }; canvas.classList.add('drag'); canvas.setPointerCapture(e.pointerId);
+  drag = { x: e.clientX, y: e.clientY, id: e.pointerId, t: performance.now(), mx: 0 }; canvas.classList.add('drag'); try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
 });
 canvas.addEventListener('pointermove', e => {
   if (e.pointerId === J.id) {
