@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600&display=swap" rel="stylesheet">
+<link rel="preload" as="image" href="v/hero.jpg">
+<title>المتقدمة — تجوّل داخل المكتب</title>
+<style>
+  :root { --ink: #f4efe8; --dim: rgba(244,239,232,.62); --glass: rgba(18,18,20,.40); }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d0d0e; color: var(--ink);
+    font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, system-ui, sans-serif; user-select: none; touch-action: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+  canvas.drag { cursor: grabbing; }
+  #veil { position: fixed; inset: 0; z-index: 20; background: #0b0b0c; overflow: hidden; transition: opacity 1.1s ease, visibility 1.1s; }
+  #veil.off { opacity: 0; visibility: hidden; pointer-events: none; }
+  #veil .bg { position: absolute; inset: -2%; background: #0b0b0c url(v/hero.jpg) center 60% / cover no-repeat; transform: scale(1.06);
+    animation: drift 26s ease-out forwards; }
+  @keyframes drift { to { transform: scale(1); } }
+  #veil .shade { position: absolute; inset: 0;
+    background: linear-gradient(to top, rgba(8,8,9,.92) 0%, rgba(8,8,9,.55) 38%, rgba(8,8,9,.12) 62%, rgba(8,8,9,.45) 100%); }
+  #veil .top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between;
+    padding: clamp(18px, 3.2vw, 40px) clamp(20px, 4.5vw, 64px); }
+  #veil .top img { display: block; height: auto; filter: drop-shadow(0 2px 14px rgba(0,0,0,.35)); }
+  #veil .adv { width: clamp(64px, 6.2vw, 92px); }
+  #veil .abhj { width: clamp(92px, 9vw, 132px); opacity: .92; }
+  #veil .main { position: absolute; right: clamp(20px, 4.5vw, 64px); left: clamp(20px, 4.5vw, 64px); bottom: clamp(28px, 6vh, 72px);
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 32px; }
+  #veil .copy { max-width: 640px; }
+  #veil .eyebrow { font-size: 12px; letter-spacing: .08em; color: rgba(244,239,232,.66); display: flex; gap: 10px; align-items: center; }
+  #veil .eyebrow i { display: inline-block; width: 26px; height: 1px; background: rgba(244,239,232,.5); }
+  #veil h1 { margin: 14px 0 0; font-weight: 600; font-size: clamp(30px, 4.2vw, 58px); line-height: 1.18; letter-spacing: -.005em; text-wrap: balance; }
+  #veil .sub { margin-top: 12px; font-size: clamp(14px, 1.25vw, 17px); color: rgba(244,239,232,.74); font-weight: 400; }
+  #veil .en { margin-top: 6px; font-size: 12px; color: rgba(244,239,232,.5); direction: ltr; text-align: right; letter-spacing: .06em; }
+  #veil .go { margin-top: 30px; display: flex; align-items: center; gap: 22px; min-height: 48px; }
+  #veil .load { display: flex; align-items: center; gap: 14px; transition: opacity .5s ease; }
+  #veil .bar { width: 220px; height: 2px; background: rgba(244,239,232,.18); overflow: hidden; border-radius: 2px; }
+  #veil .bar i { display: block; height: 100%; width: 0; background: #f4efe8; transition: width .35s ease; }
+  #veil #pct { font-size: 12px; color: rgba(244,239,232,.6); font-variant-numeric: tabular-nums; min-width: 38px; }
+  #veil.ready .load { opacity: 0; position: absolute; pointer-events: none; }
+  #veil:not(.ready) #enter { position: absolute; }
+  #veil .keys { opacity: 0; transition: opacity .6s ease .2s; } #veil.ready .keys { opacity: 1; }
+  #enter { opacity: 0; transform: translateY(6px); pointer-events: none; transition: opacity .5s ease, transform .5s ease, background .2s ease;
+    border: 0; border-radius: 999px; background: #f4efe8; color: #141414; font: inherit; font-weight: 500; font-size: 15px;
+    padding: 13px 30px; cursor: pointer; display: inline-flex; align-items: center; gap: 10px; }
+  #enter.on { opacity: 1; transform: none; pointer-events: auto; }
+  #enter:hover { background: #fff; }
+  #enter svg { width: 16px; height: 16px; transform: scaleX(-1); }
+  #veil .keys { font-size: 12px; color: rgba(244,239,232,.55); line-height: 1.8; }
+  #veil .credit { text-align: left; font-size: 12px; color: rgba(244,239,232,.55); line-height: 1.7; white-space: nowrap; }
+  #veil .credit b { display: block; color: rgba(244,239,232,.85); font-weight: 500; font-size: 13px; }
+  @media (max-width: 760px) { #veil .main { flex-direction: column; align-items: stretch; } #veil .credit { text-align: right; } #veil .keys { display: none; }
+    #veil .bg { background-position: 38% 60%; } }
+  .pill { border: 1px solid rgba(244,239,232,.28); background: var(--glass); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    color: var(--ink); border-radius: 999px; padding: 9px 18px; font: inherit; font-size: 13px; cursor: pointer; }
+  .pill:hover { border-color: rgba(244,239,232,.6); }
+  .pill.on { background: rgba(244,239,232,.92); color: #141414; border-color: transparent; }
+  #room { position: fixed; bottom: 32px; right: 50%; transform: translateX(50%); text-align: center; pointer-events: none;
+    text-shadow: 0 2px 18px rgba(0,0,0,.55); transition: opacity .5s ease; }
+  #room .ar { font-size: 24px; font-weight: 600; }
+  #room .en { font-size: 11px; color: var(--dim); letter-spacing: .14em; text-transform: uppercase; direction: ltr; margin-top: 4px; }
+  #room.fade { opacity: 0; }
+  #brand { position: fixed; top: 22px; right: 26px; font-size: 13px; color: var(--dim); pointer-events: none; text-shadow: 0 1px 8px rgba(0,0,0,.45); line-height: 1.5; }
+  #brand b { color: var(--ink); font-weight: 600; font-size: 14px; display: block; }
+  #brand { display: flex; align-items: center; gap: 12px; }
+  #brand img { width: 40px; height: auto; display: block; opacity: .95; }
+  #ctrl { position: fixed; bottom: 28px; left: 26px; display: flex; gap: 8px; z-index: 5; }
+  #hint { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); font-size: 14px; background: rgba(18,18,20,.5); padding: 11px 20px;
+    border-radius: 999px; pointer-events: none; transition: opacity .8s ease; white-space: nowrap; }
+  #plan { position: fixed; inset: 0; background: rgba(10,10,11,.86); backdrop-filter: blur(6px); display: grid; place-items: center; z-index: 10;
+    opacity: 0; pointer-events: none; transition: opacity .35s ease; }
+  #plan.on { opacity: 1; pointer-events: auto; }
+  #plan .wrap { position: relative; width: min(92vw, 1100px, calc(80vh * 1.473)); margin-top: 40px; }
+  #plan img { width: 100%; display: block; border-radius: 6px; filter: invert(1) contrast(.9) brightness(.92); opacity: .9; }
+  #plan .dot { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: #f4efe8; cursor: pointer; box-shadow: 0 0 0 5px rgba(244,239,232,.16); }
+  #plan .dot:hover { transform: scale(1.35); }
+  #plan .me { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; background: #d9a35b; box-shadow: 0 0 0 7px rgba(217,163,91,.28); pointer-events: none; }
+  #plan .me i { position: absolute; left: 50%; top: 50%; width: 2px; height: 22px; background: #d9a35b; transform-origin: 50% 0; }
+  #plan .lbl { position: absolute; transform: translate(50%, 11px); font-size: 12px; color: var(--dim); white-space: nowrap; pointer-events: none; }
+  #plan .x { position: absolute; top: -46px; left: 0; }
+  #plan .fl { position: absolute; top: -46px; right: 0; display: flex; gap: 8px; }
+  #joy { position: fixed; width: 116px; height: 116px; margin: -58px 0 0 -58px; border-radius: 50%; border: 1px solid rgba(244,239,232,.35);
+    background: rgba(18,18,20,.22); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); z-index: 6; pointer-events: none; opacity: 0; transition: opacity .15s ease; }
+  #joy i { position: absolute; left: 50%; top: 50%; width: 48px; height: 48px; margin: -24px 0 0 -24px; border-radius: 50%; background: rgba(244,239,232,.85); }
+  #joy.on { opacity: 1; }
+  #lift { position: fixed; top: 50%; left: 28px; transform: translateY(-50%); display: flex; flex-direction: column; gap: 10px; align-items: stretch;
+    background: rgba(18,18,20,.55); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid rgba(244,239,232,.18);
+    border-radius: 18px; padding: 14px; z-index: 7; opacity: 0; pointer-events: none; transition: opacity .4s ease; min-width: 132px; text-align: center; }
+  #lift.on { opacity: 1; pointer-events: auto; }
+  #lift .lt { font-size: 12px; color: var(--dim); }
+  #lift .pill { font-size: 15px; padding: 11px 18px; }
+  #fade { position: fixed; inset: 0; background: #0d0d0e; z-index: 8; opacity: 0; pointer-events: none; transition: opacity .7s ease; display: grid; place-items: center; }
+  #fade.on { opacity: 1; }
+  #fade b { font-size: 20px; font-weight: 600; }
+  #fade span { display: block; font-size: 12px; color: var(--dim); margin-top: 8px; text-align: center; }
+  @media (max-width: 640px) { #room .ar { font-size: 19px } #ctrl { left: auto; right: 16px; bottom: 26px } #room { bottom: 92px } #brand { top: 14px; right: 16px } }
+</style>
+</head>
+<body>
+<div id="veil">
+  <div class="bg"></div><div class="shade"></div>
+  <div class="top"><img class="adv" src="v/logo_white.png" alt="المتقدمة"><img class="abhj" src="v/abhj_logo.png" alt="أبهج للاستشارات الهندسية"></div>
+  <div class="main">
+    <div class="copy">
+      <h1>مقر شركة المتقدمة للبتروكيماويات</h1>
+      <div class="sub">الدور الأرضي والدور الأول · امشِ بين المساحات كما ستكون</div>
+      <div class="en">Advanced Petrochemical Company · Interior Design Walkthrough</div>
+      <div class="go">
+        <div class="load"><div class="bar"><i id="prog"></i></div><span id="pct">0%</span></div>
+        <button id="enter">ابدأ الجولة<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
+        <div class="keys">W A S D أو انقر على الأرض للمشي · اسحب للتلفّت · M للمخطط</div>
+      </div>
+    </div>
+    <div class="credit"><b>أبهج للاستشارات الهندسية</b>مساحات أكثر بهجة.. جودة حياة أفضل</div>
+  </div>
+</div>
+<div id="brand"><img src="v/logo_white.png" alt=""><div><b>المتقدمة</b><span id="flr">الدور الأرضي</span></div></div>
+<div id="room"><div class="ar"></div><div class="en"></div></div>
+<div id="ctrl"><button class="pill" id="planBtn">المخطط</button></div>
+<div id="hint">W A S D للمشي · اسحب للتلفّت · انقر على الأرض لتمشي لها · الدرج والمصعد يوصلونك للدور الأول</div>
+<div id="joy"><i></i></div>
+<div id="lift"><div class="lt">المصعد · اختر الدور</div><button class="pill" data-lf="f">الدور الأول</button><button class="pill" data-lf="g">الدور الأرضي</button></div>
+<div id="fade"><div><b id="fadeT"></b><span>المصعد</span></div></div>
+<div id="plan"><div class="wrap"><button class="pill x" id="planX">إغلاق</button>
+  <div class="fl"><button class="pill" data-pf="g">الأرضي</button><button class="pill" data-pf="f">الأول</button></div><img id="planImg" alt=""></div></div>
+<script type="importmap">{ "imports": { "three": "./lib/three.module.js" } }</script>
+<script type="module" src="office_main.js?v=23"></script>
+</body>
+</html>
