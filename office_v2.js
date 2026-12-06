@@ -4,10 +4,11 @@ import * as THREE from './lib187/three.module.js';
 import { GLTFLoader } from './lib187/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from './lib187/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from './lib187/addons/loaders/KTX2Loader.js';
-import { createFX } from './fx_v2.js?v=1796572214';
+import { createFX } from './fx_v2.js?v=1796573439';
 // phones (iPhone Safari above all) get a lighter build: half-size lightmaps, 512 px textures; errors show on the entry screen instead of a blank page
 const MOB = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
-const fail = msg => { const el = document.getElementById('pct'); if (el) { el.textContent = msg; el.style.color = '#e8b4a0'; } };
+let failLock = false;
+const fail = (msg, lock) => { if (failLock) return; failLock = !!lock; const el = document.getElementById('pct'); if (el) { el.textContent = msg; el.style.color = '#e8b4a0'; } };
 addEventListener('error', e => fail('تعذّر التحميل: ' + (e.message || 'خطأ')));
 addEventListener('unhandledrejection', e => fail('تعذّر التحميل: ' + ((e.reason && e.reason.message) || e.reason || 'خطأ')));
 const prog = document.getElementById('prog'), pct = document.getElementById('pct'); const setProg = f => { prog.style.width = Math.round(f * 100) + '%'; pct.textContent = Math.round(f * 100) + '%'; };
@@ -22,7 +23,17 @@ for (const k in LV) {
 // ---------------------------------------------------------------- renderer
 const canvas = document.createElement('canvas'); document.body.prepend(canvas);
 canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); fail('ذاكرة الرسوم في الجهاز امتلأت — أعد فتح الصفحة'); document.getElementById('veil').classList.remove('off'); });
-const glp = canvas.getContext('webgl2'); const dbg = glp && glp.getExtension('WEBGL_debug_renderer_info');
+// no WebGL 2 (2026-12-06, a client screen: "Error creating WebGL context"): the browser refused the graphics context. Usual causes: the
+// GPU was blocked after an earlier crash or out-of-memory in this tab (phones), hardware acceleration off, or a very old browser.
+// Try once more with low-power, then WebGPU where the browser has it, else say plainly what to do instead of a raw error.
+function noGL() {
+  const q = new URLSearchParams(location.search);
+  if (navigator.gpu && !q.has('gpu')) { q.set('gpu', '1'); location.replace(location.pathname + '?' + q + location.hash); throw new Error('webgpu'); }
+  fail(/iPhone|iPad|Android/i.test(navigator.userAgent) ? 'المتصفح أوقف الرسوم ثلاثية الأبعاد لهذه الصفحة. أغلق التبويب وافتح الرابط من جديد، وإذا استمرت أعد تشغيل المتصفح'
+    : 'المتصفح لا يسمح بالرسوم ثلاثية الأبعاد الآن. فعّل «تسريع الأجهزة» في إعدادات المتصفح ثم أعد تشغيله، أو افتح الرابط في Chrome أو Edge', true);
+  throw new Error('no webgl2');
+}
+const glp = canvas.getContext('webgl2') || canvas.getContext('webgl2', { powerPreference: 'low-power' }) || noGL(); const dbg = glp && glp.getExtension('WEBGL_debug_renderer_info');
 const GPU = dbg ? glp.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : ''; const HI = /nvidia|radeon rx|geforce|apple m\d/i.test(GPU);
 const renderer = new THREE.WebGLRenderer({ canvas, context: glp, antialias: HI, powerPreference: 'high-performance' });
 const TIER = new URLSearchParams(location.search).get('tier') || (MOB ? 'phone' : HI ? 'desktop' : 'laptop'); let PR = Math.min(devicePixelRatio, { phone: 2, desktop: 1.75, laptop: 1.25 }[TIER]); renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight, false);
