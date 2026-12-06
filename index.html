@@ -127,10 +127,10 @@
   <div class="fl"><button class="pill" data-pf="g">الأرضي</button><button class="pill" data-pf="f">الأول</button></div><img id="planImg" alt=""></div></div>
 <script type="module">
 const q = new URLSearchParams(location.search), hdr = matchMedia("(dynamic-range: high)").matches;
-let gpu = q.get("gpu") === "1" || (q.get("gpu") !== "0" && hdr && !!navigator.gpu);
+let gpu = q.get("gpu") === "1" && !!navigator.gpu;
 if (gpu) { try { gpu = !!(await navigator.gpu.requestAdapter()); } catch (e) { gpu = false; } }
 window.__TIER_GPU = gpu;
-await import(gpu ? "./office_v2g.js?v=1796510544" : "./office_v2.js?v=1796510544");
+await import(gpu ? "./office_v2g.js?v=1796564394" : "./office_v2.js?v=1796564394");
 </script>
 </body>
 </html>

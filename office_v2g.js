@@ -4,7 +4,7 @@ import * as THREE from './lib187/three.module.js';
 import { GLTFLoader } from './lib187/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from './lib187/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from './lib187/addons/loaders/KTX2Loader.js';
-import { createFX } from './gpu_v2.js?v=1796510544';
+import { createFX } from './gpu_v2.js?v=1796564394';
 import * as G from './lib187/three.webgpu.js';
 // phones (iPhone Safari above all) get a lighter build: half-size lightmaps, 512 px textures; errors show on the entry screen instead of a blank page
 const MOB = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
@@ -282,6 +282,27 @@ function lifts(dt) {
 // the ground floor's stairwell tops (shaft walls, lids) would sit inside the first floor: hide them
 for (const k of Object.keys(LV.g.groups)) if (k.startsWith('x_')) LV.g.groups[k].visible = false;
 if (LV.f.groups.site) LV.f.groups.site.visible = false;        // the paving belongs to the ground floor only
+// the escape stairs climb on from the first floor toward the roof, which is not modelled: their tops opened on the sky (2026-12-06,
+// the user's phone photos). A closed head-house over each (walls just behind the shaft walls, a lid, no floor) and a steel roof door
+// on the wall beside the top step.
+const headHouses = [];
+for (const S of LV.f.STAIRS || []) {
+  const [x0, y0, x1, y1] = S.box, e = .03; let top = { h: -1, x: 0, y: 0 };
+  for (let j = 0; j < S.h; j++) for (let i = 0; i < S.w; i++) { const h = S.hm[j * S.w + i]; if (h > top.h) top = { h, x: x0 + (i + .5) / S.res, y: y0 + (j + .5) / S.res }; }
+  if (top.h < 1) continue;
+  const z0 = 2.9, z1 = top.h + 4.5, wall = new THREE.MeshBasicMaterial({ color: new THREE.Color(.95, .9, .83), side: THREE.BackSide }), none = new THREE.MeshBasicMaterial({ visible: false });
+  const g = new THREE.BoxGeometry(x1 - x0 + 2 * e, z1 - z0, y1 - y0 + 2 * e); g.groups[3].materialIndex = 1;      // group 3 = the bottom face: left open
+  const box = new THREE.Mesh(g, [wall, none]); box.position.set((x0 + x1) / 2, (z0 + z1) / 2, -(y0 + y1) / 2); box.name = 'headhouse';
+  LV.f.root.add(box); headHouses.push(box);
+  const d = [[top.x - x0, 'w'], [x1 - top.x, 'e'], [top.y - y0, 's'], [y1 - top.y, 'n']].sort((a, b) => a[0] - b[0])[0][1];         // the wall nearest the top step
+  const door = new THREE.Mesh(new THREE.PlaneGeometry(.95, 2.1), new THREE.MeshBasicMaterial({ color: new THREE.Color(.11, .11, .12) }));
+  const zc = top.h + 1.05;
+  if (d === 'e') { door.position.set(x1 - .01, zc, -top.y); door.rotation.y = -Math.PI / 2; }
+  else if (d === 'w') { door.position.set(x0 + .01, zc, -top.y); door.rotation.y = Math.PI / 2; }
+  else if (d === 'n') { door.position.set(top.x, zc, -y1 + .01); }
+  else { door.position.set(top.x, zc, -y0 - .01); door.rotation.y = Math.PI; }
+  door.name = 'roofdoor'; LV.f.root.add(door); headHouses.push(door);
+}
 // ---------------------------------------------------------------- geometry queries (x, y in the ground-floor frame)
 const RAD = .24;
 const blockedL = (L, x, y) => { const G = L.G, xx = x + L.dx; const i = Math.floor(xx * G.res), j = G.h - 1 - Math.floor(y * G.res); if (i < 0 || j < 0 || i >= G.w || j >= G.h) return true; return G.a[j * G.w + i] === 1; };
