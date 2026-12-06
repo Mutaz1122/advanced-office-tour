@@ -4,7 +4,7 @@ import * as THREE from './lib187/three.module.js';
 import { GLTFLoader } from './lib187/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from './lib187/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from './lib187/addons/loaders/KTX2Loader.js';
-import { createFX } from './fx_v2.js?v=1796564394';
+import { createFX } from './fx_v2.js?v=1796570669';
 // phones (iPhone Safari above all) get a lighter build: half-size lightmaps, 512 px textures; errors show on the entry screen instead of a blank page
 const MOB = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
 const fail = msg => { const el = document.getElementById('pct'); if (el) { el.textContent = msg; el.style.color = '#e8b4a0'; } };
@@ -290,9 +290,19 @@ for (const S of LV.f.STAIRS || []) {
   for (let j = 0; j < S.h; j++) for (let i = 0; i < S.w; i++) { const h = S.hm[j * S.w + i]; if (h > top.h) top = { h, x: x0 + (i + .5) / S.res, y: y0 + (j + .5) / S.res }; }
   if (top.h < 1) continue;
   const z0 = 2.9, z1 = top.h + 4.5, wall = new THREE.MeshBasicMaterial({ color: new THREE.Color(.95, .9, .83), side: THREE.BackSide }), none = new THREE.MeshBasicMaterial({ visible: false });
-  const g = new THREE.BoxGeometry(x1 - x0 + 2 * e, z1 - z0, y1 - y0 + 2 * e); g.groups[3].materialIndex = 1;      // group 3 = the bottom face: left open
+  const g = new THREE.BoxGeometry(x1 - x0 + 2 * e, z1 - z0, y1 - y0 + 2 * e); for (const gr of g.groups) gr.materialIndex = gr === g.groups[3] ? 1 : 0;   // group 3 (bottom) left open; BoxGeometry numbers its groups 0-5, so with two materials only +x drew until this (caught by the QA hole check)
   const box = new THREE.Mesh(g, [wall, none]); box.position.set((x0 + x1) / 2, (z0 + z1) / 2, -(y0 + y1) / 2); box.name = 'headhouse';
   LV.f.root.add(box); headHouses.push(box);
+  // below it, down to the ground floor: the stairwell walls have openings (a window slot without glass, the strip between the ground floor's
+  // wall tops and the first-floor slab) that showed the outside (QA hole check, 2026-12-06). A shell 30 cm outside the walls, seen only from
+  // inside (BackSide), hides behind every real wall and shows only through those openings; open at top and bottom.
+  // it runs up to the head-house top and is closed there (a ring between the two boxes showed the sky); a soft vertical falloff instead of one flat tone
+  const e2 = .3, s0 = -LV.f.z + .05, s1 = z1 + .05, g2 = new THREE.BoxGeometry(x1 - x0 + 2 * e2, s1 - s0, y1 - y0 + 2 * e2);
+  for (const gr of g2.groups) gr.materialIndex = gr === g2.groups[3] ? 1 : 0;
+  { const pa = g2.attributes.position, c = new Float32Array(pa.count * 3); for (let i = 0; i < pa.count; i++) { const t = .8 + .2 * (pa.getY(i) - (s0 - s1) / 2) / (s1 - s0); c.set([.95 * t, .9 * t, .83 * t], i * 3); } g2.setAttribute('color', new THREE.BufferAttribute(c, 3)); }
+  const shellWall = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
+  const shell = new THREE.Mesh(g2, [shellWall, none]); shell.position.set((x0 + x1) / 2, (s0 + s1) / 2, -(y0 + y1) / 2).add(LV.f.root.position); shell.name = 'stairshell';
+  scene.add(shell); headHouses.push(shell);      // in the scene, not the first floor's root: that root is hidden while the visitor stands at the foot of the stair
   const d = [[top.x - x0, 'w'], [x1 - top.x, 'e'], [top.y - y0, 's'], [y1 - top.y, 'n']].sort((a, b) => a[0] - b[0])[0][1];         // the wall nearest the top step
   const door = new THREE.Mesh(new THREE.PlaneGeometry(.95, 2.1), new THREE.MeshBasicMaterial({ color: new THREE.Color(.11, .11, .12) }));
   const zc = top.h + 1.05;
@@ -387,11 +397,11 @@ const AUTO = { path: null, i: 0, stuck: 0, lastD: 0 };
 const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, toneMapped: false });
 const ring = new THREE.Mesh(new THREE.RingGeometry(.16, .21, 40), ringMat); ring.rotation.x = -Math.PI / 2; ring.renderOrder = 5; scene.add(ring);
 function stopAuto() { AUTO.path = null; }
-function walkTo(tx, ty, M_ = 5) {               // M_: search margin around start and goal; widened when the way round leaves that box
+function walkTo(tx, ty, M_ = 5, PR = RAD + .08) { // M_: search margin around start and goal, widened when the way round leaves that box; PR: planning clearance
   const lv = P.lv, C = .15;
   const x0 = Math.min(P.x, tx) - M_, y0 = Math.min(P.y, ty) - M_, nx = Math.ceil((Math.max(P.x, tx) + M_ - x0) / C), ny = Math.ceil((Math.max(P.y, ty) + M_ - y0) / C);
   const cache = new Int8Array(nx * ny).fill(-1);
-  const PR = RAD + .08;                         // plan with a margin: the walk itself uses RAD, so a planned path never grazes a jamb
+  // plan with a margin (the walk itself uses RAD) so a planned path never grazes a jamb; a doorway narrower than that margin is retried tight
   const fp = (x, y) => freeLevel(lv, x, y, PR) && freeLevel(lv, x, y, RAD * .6);
   const si = Math.floor((P.x - x0) / C), sj = Math.floor((P.y - y0) / C);
   const ok = (i, j) => { if (i < 0 || j < 0 || i >= nx || j >= ny) return false; const k = j * nx + i;
@@ -421,7 +431,7 @@ function walkTo(tx, ty, M_ = 5) {               // M_: search margin around star
       if (ng < g[nk]) { g[nk] = ng; from[nk] = ck; push([ng + hf(ni, nj), ni, nj]); }
     }
   }
-  if (!found) { if (M_ < 30) walkTo(tx, ty, 30); return; }
+  if (!found) { if (M_ < 30) walkTo(tx, ty, 30, PR); else if (PR > RAD + .02) walkTo(tx, ty, 30, RAD + .01); return; }   // tight retry: QA robot found rooms whose door is free for the walker but not for the margin
   let pts = []; for (let k = gj * nx + gi; k !== -1 && k !== start; k = from[k]) pts.push([x0 + (k % nx + .5) * C, y0 + (Math.floor(k / nx) + .5) * C]);
   pts.reverse();
   // smooth: keep a point only when the straight line to the next one would hit something
@@ -542,7 +552,10 @@ function drawPlan(k) {
     me.querySelector('i').style.transform = `rotate(${180 - P.yaw * 180 / Math.PI}deg)`; wrap.appendChild(me); }
 }
 function togglePlan() { if (planEl.classList.toggle('on')) drawPlan(P.z > 2.6 ? 'f' : 'g'); }
-function jump(n) { stopAuto(); planEl.classList.remove('on'); P.x = n.x; P.y = n.y; P.lv = n.lv; P.st = null; P.z = LV[n.lv].z; zs = P.z; P.vx = P.vy = 0; setYawFromAz(n.yaw); P.pitch = P.tpitch = -.04; }
+// a plan node that sits too close to furniture would drop the visitor where they cannot move: land on the nearest free spot (QA reach check)
+function nearestFree(k, x, y) { const m = RAD + .06; if (freeLevel(k, x, y, m)) return [x, y];
+  for (let r = .1; r <= 2.5; r += .1) for (let a = 0; a < 6.283; a += .1 / r) { const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r; if (freeLevel(k, px, py, m)) return [px, py]; } return [x, y]; }
+function jump(n) { stopAuto(); planEl.classList.remove('on'); [P.x, P.y] = nearestFree(n.lv, n.x, n.y); P.lv = n.lv; P.st = null; P.z = LV[n.lv].z; zs = P.z; P.vx = P.vy = 0; setYawFromAz(n.yaw); P.pitch = P.tpitch = -.04; }
 document.getElementById('planBtn').onclick = togglePlan; document.getElementById('planX').onclick = () => planEl.classList.remove('on');
 document.querySelectorAll('[data-pf]').forEach(b => b.onclick = () => drawPlan(b.dataset.pf));
 await FX.setup(LV); FX.bind({ P, DOORS, LIFTS, PU });

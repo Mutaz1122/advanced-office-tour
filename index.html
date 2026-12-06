@@ -130,7 +130,7 @@ const q = new URLSearchParams(location.search), hdr = matchMedia("(dynamic-range
 let gpu = q.get("gpu") === "1" && !!navigator.gpu;
 if (gpu) { try { gpu = !!(await navigator.gpu.requestAdapter()); } catch (e) { gpu = false; } }
 window.__TIER_GPU = gpu;
-await import(gpu ? "./office_v2g.js?v=1796564394" : "./office_v2.js?v=1796564394");
+await import(gpu ? "./office_v2g.js?v=1796570669" : "./office_v2.js?v=1796570669");
 </script>
 </body>
 </html>
