@@ -4,7 +4,7 @@ import * as THREE from './lib187/three.module.js';
 import { GLTFLoader } from './lib187/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from './lib187/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from './lib187/addons/loaders/KTX2Loader.js';
-import { createFX } from './gpu_v2.js?v=1796570669';
+import { createFX } from './gpu_v2.js?v=1796572214';
 import * as G from './lib187/three.webgpu.js';
 // phones (iPhone Safari above all) get a lighter build: half-size lightmaps, 512 px textures; errors show on the entry screen instead of a blank page
 const MOB = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
@@ -85,7 +85,7 @@ if (HAS_PROBES) { useProbe(GLASS, .9); useProbe(FROST, .2); }
 const DOORS = [];
 // gloss by material where the exported constant roughness is off (the design renders show satin floors and polished stone)
 const GLOSS = { spc: .18, spc_ff: .18, marble_white: .14, marble_black: .12, lift_floor: .16, tile_conf: .22, white_lam: .3, acrylic_blue: .22, vinyl: .4,
-  desk_wood: .38, table_wood: .32, cred_wood: .4, walnut: .42, reception_wood: .45, lift_steel: .22, steel_brushed: .28, brass: .25, metal_black: .35, black_matt: .5 };
+  desk_wood: .38, table_wood: .32, cred_wood: .4, walnut: .42, reception_wood: .45, lift_steel: .22, steel_brushed: .28, brass: .25, metal_black: .1, black_matt: .5 };
 for (const k of ['g', 'f']) {
   const L = LV[k], META = L.META, K = META.K; L.LM = {};
   await Promise.all(Object.keys(META.groups).filter(g => META.groups[g]).map(g => (L.V.ktx && !NOKTX ? ktx2.loadAsync(`${L.D}lm_${g}${MOB ? '_m' : ''}.ktx2${L.Q}`) : loadTex(`${L.D}lm_${g}${MOB ? '_m' : ''}.jpg${L.Q}`)).then(t => { t.channel = 1; L.LM[g] = t; }).catch(() => 0)));
@@ -130,6 +130,32 @@ for (const k of ['g', 'f']) {
     scene.userData.leather = { v: vp, map: tex('leather_lux_d.jpg', 2.5, true), nrm: tex('leather_lux_n.jpg', 2.5) };
   }
   const LEA = scene.userData.leather;
+  // room pictures the build hung at the room box edge, which on thick walls is inside the wall (buried, or showing through a window
+  // reveal): meta.artfix [x0,y0,z0,x1,y1,z1, dx, dy] in plan metres moves their frame and canvas onto the real wall face, clear of
+  // windows (dx null: removed). Fixed in gf_furn.py (art_spot) for later builds, which ship no artfix.
+  if (META.artfix && META.artfix.length) {
+    root.updateMatrixWorld(true); const Ri = root.matrixWorld.clone().invert(), v = new THREE.Vector3(), M4 = new THREE.Matrix4(), Mi = new THREE.Matrix4();
+    root.traverse(o => {
+      if (!o.isMesh || Array.isArray(o.material) || !/^(art_|metal_black)/.test(o.material.name || '')) return;
+      const pa = o.geometry.attributes.position, uv = o.geometry.attributes.uv1; M4.copy(Ri).multiply(o.matrixWorld); Mi.copy(M4).invert(); let hit = false;
+      const corner = new Map();            // box index -> [[vertex, corner key]]: a canvas moved far takes its baked light from a picture hung right
+      for (let i = 0; i < pa.count; i++) {
+        v.fromBufferAttribute(pa, i).applyMatrix4(M4); const px = v.x, py = -v.z, pz = v.y;
+        META.artfix.some((b, bi) => { if (!(px >= b[0] && px <= b[3] && py >= b[1] && py <= b[4] && pz >= b[2] && pz <= b[5])) return false;
+          if (!corner.has(bi)) corner.set(bi, []); corner.get(bi).push([i, (px > (b[0] + b[3]) / 2 ? 1 : 0) + (pz > (b[2] + b[5]) / 2 ? 2 : 0)]);
+          if (b[6] === null) v.set((b[0] + b[3]) / 2, (b[2] + b[5]) / 2, -(b[1] + b[4]) / 2); else { v.x += b[6]; v.z -= b[7] || 0; }
+          v.applyMatrix4(Mi); pa.setXYZ(i, v.x, v.y, v.z); hit = true; return true; });
+      }
+      if (hit) { pa.needsUpdate = true; o.geometry.computeBoundingBox(); o.geometry.computeBoundingSphere(); }
+      if (hit && uv && /^art_/.test(o.material.name)) {
+        const far = b => b[6] !== null && (Math.abs(b[6]) > .03 || Math.abs(b[7] || 0) > .03);
+        const donor = [...corner.keys()].find(bi => !far(META.artfix[bi]) && META.artfix[bi][6] !== null);
+        if (donor !== undefined) { const du = {}; for (const [i, k] of corner.get(donor)) du[k] = [uv.getX(i), uv.getY(i)];
+          for (const [bi, vs] of corner) if (far(META.artfix[bi])) for (const [i, k] of vs) if (du[k]) uv.setXY(i, du[k][0], du[k][1]);
+          uv.needsUpdate = true; }
+      }
+    });
+  }
   root.traverse(o => {
     if (META.groups.hasOwnProperty(o.name)) L.groups[o.name] = o;
     if (!o.isMesh) return;
@@ -147,6 +173,7 @@ for (const k of ['g', 'f']) {
       m = own(m, grp); if (L.LM[grp]) { m.lightMap = L.LM[grp]; m.lightMapIntensity = K * Math.PI; }
       m.envMap = ENV; m.envMapIntensity = (m.roughness < .45 || m.metalness > .5) ? .45 : 0.0; if (m.map) m.map.anisotropy = HI ? 8 : 4;
       if (HAS_PROBES && !m.userData.probe) { m.userData.probe = 1; const g_ = GLOSS[name]; if (g_ !== undefined) m.roughness = m.roughnessMap ? Math.min(1, g_ / .55) : g_; useProbe(m, 1); }
+      if (name === 'metal_black') { m.metalness = 0; m.color.setScalar(.015); }   // TV fronts and black trims: a black metal with colour .01 reflects nothing and read as a hole in the wall (QA reviewer); glossy black glass instead
       if (name === 'fabric_sofa') { m.map = LEA.map; m.roughnessMap = null; m.color.setRGB(1, 1, 1); m.roughness = .5; m.envMapIntensity = .4; if ('sheen' in m) m.sheen = 0; m.needsUpdate = true; }      // lobby banquette in the same leather
       m.side = THREE.FrontSide; return FX.material(m, name, grp, L) || m; });
     if (isDoor && o.geometry.attributes.color) {          // one even light level per leaf: the per-vertex bake streaks on flat veneer
