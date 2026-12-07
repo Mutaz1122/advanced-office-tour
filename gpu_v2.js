@@ -119,24 +119,33 @@ export function createFX({ renderer, scene, cam, TIER, MOB }) {
 		if (OPT.sun && S && S.split && LV.f.META.sun && LV.f.META.sun.split) {
 			const GL = [.82, .84, .83];
 			sun = new THREE.DirectionalLight(new THREE.Color().setRGB(S.color[0] * GL[0], S.color[1] * GL[1], S.color[2] * GL[2], THREE.LinearSRGBColorSpace), S.strength);
-			const d = new THREE.Vector3(S.to_sun[0], S.to_sun[2], -S.to_sun[1]).normalize();
-			const box = new THREE.Box3(), bb = new THREE.Box3();      // the building only: no hidden panorama ground, no site paving
-			for (const k of ['g', 'f']) LV[k].root.traverse(o => { if (o.isMesh && o.visible && !/^far_/.test(o.name)) { let g = o; while (g && g.name !== 'site') g = g.parent; if (!g) { bb.setFromObject(o); box.union(bb); } } });
-			const c = box.getCenter(new THREE.Vector3()); sun.position.copy(c).addScaledVector(d, 150); sun.target.position.copy(c);
-			scene.add(sun, sun.target); sun.updateMatrixWorld(); sun.target.updateMatrixWorld();
-			const view = new THREE.Matrix4().lookAt(sun.position, c, new THREE.Vector3(0, 1, 0)); view.setPosition(sun.position); view.invert();
-			const p = new THREE.Vector3(), mn = new THREE.Vector3(1e9, 1e9, 1e9), mx = new THREE.Vector3(-1e9, -1e9, -1e9);
-			for (let i = 0; i < 8; i++) { p.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).applyMatrix4(view); mn.min(p); mx.max(p); }
-			const sc_ = sun.shadow.camera; sc_.left = mn.x - 1; sc_.right = mx.x + 1; sc_.bottom = mn.y - 1; sc_.top = mx.y + 1; sc_.near = Math.max(.5, -mx.z - 2); sc_.far = -mn.z + 2; sc_.updateProjectionMatrix();
+			sunDir = new THREE.Vector3(S.to_sun[0], S.to_sun[2], -S.to_sun[1]).normalize();
+			scene.add(sun, sun.target); fitBox();
 			const ms = TIER === 'desktop' ? 8192 : TIER === 'laptop' ? 4096 : 2048;
 			sun.castShadow = true; sun.shadow.mapSize.set(ms, ms); sun.shadow.bias = -.0004; sun.shadow.normalBias = TIER === 'desktop' ? .03 : .05; sun.shadow.radius = 1.6;
 			sun.shadow.autoUpdate = false; sun.shadow.needsUpdate = true;
 			renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
-			const vis = [LV.g.root.visible, LV.f.root.visible]; LV.g.root.visible = LV.f.root.visible = true;
-			await renderer.compileAsync(scene, cam); renderer.render(scene, cam); LV.g.root.visible = vis[0]; LV.f.root.visible = vis[1];
+			await drawShadow();
 		} else OPT.sun = false;
 		buildPipeline();
 	}
+	// the shadow camera round the floors loaded so far; again when the first floor arrives behind the ground floor (2026-12-07)
+	let sunDir = null;
+	function fitBox() {
+		const LV = LVref, d = sunDir, box = new THREE.Box3(), bb = new THREE.Box3();      // the building only: no hidden panorama ground, no site paving
+		for (const k of ['g', 'f']) if (LV[k].root) LV[k].root.traverse(o => { if (o.isMesh && o.visible && !/^far_/.test(o.name)) { let g = o; while (g && g.name !== 'site') g = g.parent; if (!g) { bb.setFromObject(o); box.union(bb); } } });
+		const c = box.getCenter(new THREE.Vector3()); sun.position.copy(c).addScaledVector(d, 150); sun.target.position.copy(c);
+		sun.updateMatrixWorld(); sun.target.updateMatrixWorld();
+		const view = new THREE.Matrix4().lookAt(sun.position, c, new THREE.Vector3(0, 1, 0)); view.setPosition(sun.position); view.invert();
+		const p = new THREE.Vector3(), mn = new THREE.Vector3(1e9, 1e9, 1e9), mx = new THREE.Vector3(-1e9, -1e9, -1e9);
+		for (let i = 0; i < 8; i++) { p.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).applyMatrix4(view); mn.min(p); mx.max(p); }
+		const sc_ = sun.shadow.camera; sc_.left = mn.x - 1; sc_.right = mx.x + 1; sc_.bottom = mn.y - 1; sc_.top = mx.y + 1; sc_.near = Math.max(.5, -mx.z - 2); sc_.far = -mn.z + 2; sc_.updateProjectionMatrix();
+	}
+	async function drawShadow() {
+		const rs = ['g', 'f'].map(k => LVref[k].root).filter(Boolean), vis = rs.map(r => r.visible); for (const r of rs) r.visible = true;
+		await renderer.compileAsync(scene, cam); renderer.render(scene, cam); rs.forEach((r, i) => r.visible = vis[i]);
+	}
+	async function refresh() { if (!sun || !sunDir) return; fitBox(); sun.shadow.needsUpdate = true; await drawShadow(); }
 
 	// ---------------------------------------------------------------- pipeline: scene -> TRAA -> exposure -> bloom -> AgX, contrast, HDR gain
 	let pipe = null; const EXP = uniform(GRADE.exposure), HEAD = uniform(GRADE.headroom), CON = uniform(GRADE.contrast), SAT = uniform(GRADE.saturation);
@@ -183,5 +192,5 @@ export function createFX({ renderer, scene, cam, TIER, MOB }) {
 	}
 	function bind(c) { ctx = c; }
 	function readMeter() { return { exposure: 2 ** expLog, meterLog2: meterLog, probeMean: meterTarget }; }
-	return { OPT, GRADE, HDR: true, GPU: true, DIRK, PU, release, material, patch, key, mesh, setup, bind, render, readMeter, probe, reset() { first = true; }, get accN() { return 0; }, get sun() { return sun; } };
+	return { OPT, GRADE, HDR: true, GPU: true, DIRK, PU, release, material, patch, key, mesh, setup, refresh, bind, render, readMeter, probe, reset() { first = true; }, get accN() { return 0; }, get sun() { return sun; } };
 }
