@@ -195,11 +195,18 @@ export function createFX({ renderer, scene, cam, TIER, MOB }) {
 		if (OPT.sun && S && S.split && ((LV.f.META.sun && LV.f.META.sun.split) || flag('sunforce', false))) {
 			const GL = [.82, .84, .83];                                   // window glass: the bake's shadow rays pass through it with this tint
 			sun = new THREE.DirectionalLight(new THREE.Color().setRGB(S.color[0] * GL[0], S.color[1] * GL[1], S.color[2] * GL[2], THREE.LinearSRGBColorSpace), S.strength);
-			const d = new THREE.Vector3(S.to_sun[0], S.to_sun[2], -S.to_sun[1]).normalize();
+			sunDir = new THREE.Vector3(S.to_sun[0], S.to_sun[2], -S.to_sun[1]).normalize();
+			scene.add(sun, sun.target); fitSun();
+		} else OPT.sun = false;
+	}
+	let sunDir = null;
+	// the shadow camera round the floors loaded so far; called again when the first floor arrives behind the ground floor (2026-12-07)
+	function fitSun() {
+			const LV = LVref, d = sunDir;
 			const box = new THREE.Box3(), bb = new THREE.Box3();      // the building only: no hidden panorama ground, no site paving
-			for (const k of ['g', 'f']) LV[k].root.traverse(o => { if (o.isMesh && o.visible && !/^far_/.test(o.name)) { let g = o; while (g && g.name !== 'site') g = g.parent; if (!g) { bb.setFromObject(o); box.union(bb); } } });
+			for (const k of ['g', 'f']) if (LV[k].root) LV[k].root.traverse(o => { if (o.isMesh && o.visible && !/^far_/.test(o.name)) { let g = o; while (g && g.name !== 'site') g = g.parent; if (!g) { bb.setFromObject(o); box.union(bb); } } });
 			const c = box.getCenter(new THREE.Vector3()); sun.position.copy(c).addScaledVector(d, 150); sun.target.position.copy(c);
-			scene.add(sun, sun.target); sun.updateMatrixWorld(); sun.target.updateMatrixWorld();
+			sun.updateMatrixWorld(); sun.target.updateMatrixWorld();
 			const view = new THREE.Matrix4().lookAt(sun.position, c, new THREE.Vector3(0, 1, 0)); view.setPosition(sun.position); view.invert();
 			const p = new THREE.Vector3(), mn = new THREE.Vector3(1e9, 1e9, 1e9), mx = new THREE.Vector3(-1e9, -1e9, -1e9);
 			for (let i = 0; i < 8; i++) { p.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).applyMatrix4(view); mn.min(p); mx.max(p); }
@@ -207,11 +214,11 @@ export function createFX({ renderer, scene, cam, TIER, MOB }) {
 			const ms = Math.min(renderer.capabilities.maxTextureSize, TIER === 'desktop' ? 8192 : TIER === 'laptop' ? 4096 : 2048);
 			sun.castShadow = true; sun.shadow.mapSize.set(ms, ms); sun.shadow.bias = -.0004; sun.shadow.normalBias = TIER === 'desktop' ? .03 : .05; sun.shadow.radius = TIER === 'phone' ? 1.2 : 1.6;
 			renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = true;
-			const tiny = new THREE.WebGLRenderTarget(1, 1); const vis = [LV.g.root.visible, LV.f.root.visible];
-			LV.g.root.visible = LV.f.root.visible = true; renderer.setRenderTarget(tiny); renderer.render(scene, cam); renderer.setRenderTarget(null);   // the shadow map, drawn once with both floors
-			LV.g.root.visible = vis[0]; LV.f.root.visible = vis[1]; tiny.dispose();
-		} else OPT.sun = false;
+			const tiny = new THREE.WebGLRenderTarget(1, 1); const rs = ['g', 'f'].map(k => LV[k].root).filter(Boolean), vis = rs.map(r => r.visible);
+			for (const r of rs) r.visible = true; renderer.setRenderTarget(tiny); renderer.render(scene, cam); renderer.setRenderTarget(null);   // the shadow map, drawn once with the floors loaded
+			rs.forEach((r, i) => r.visible = vis[i]); tiny.dispose();
 	}
+	function refresh() { if (sun && sunDir) { renderer.shadowMap.needsUpdate = true; fitSun(); } }
 
 	// ---------------------------------------------------------------- planar mirror (as three's Reflector: a virtual camera below the floor, an oblique near plane at it)
 	const vcam = new THREE.PerspectiveCamera(); const tmp = { r: new THREE.Matrix4(), look: new THREE.Vector3(), plane: new THREE.Plane(), clip: new THREE.Vector4(), q: new THREE.Vector4(),
@@ -292,5 +299,5 @@ export function createFX({ renderer, scene, cam, TIER, MOB }) {
 	function bind(c) { ctx = c; }
 	function readMeter() { const b = new Uint16Array(4); renderer.readRenderTargetPixels(adapt[adI], 0, 0, 1, 1, b); const f = THREE.DataUtils.fromHalfFloat; return { exposureLog2: f(b[0]), meterLog2: f(b[1]), exposure: 2 ** f(b[0]) }; }
 	function reset() { accN = 0; adFirst = 1; }
-	return { OPT, GRADE, HDR, DIRK, MIR, material, patch, key, mesh, setup, bind, render, readMeter, reset, get accN() { return accN; }, get sun() { return sun; } };
+	return { OPT, GRADE, HDR, DIRK, MIR, material, patch, key, mesh, setup, refresh, bind, render, readMeter, reset, get accN() { return accN; }, get sun() { return sun; } };
 }

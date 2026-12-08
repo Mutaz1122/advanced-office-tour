@@ -4,7 +4,7 @@ import * as THREE from './lib187/three.module.js';
 import { GLTFLoader } from './lib187/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from './lib187/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from './lib187/addons/loaders/KTX2Loader.js';
-import { createFX } from './gpu_v2.js?v=1796573439';
+import { createFX } from './gpu_v2.js?v=1796738281';
 import * as G from './lib187/three.webgpu.js';
 // phones (iPhone Safari above all) get a lighter build: half-size lightmaps, 512 px textures; errors show on the entry screen instead of a blank page
 const MOB = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
@@ -49,9 +49,14 @@ const loadTex = (url, srgb = true) => new Promise((res, rej) => tl.load(url, t =
 const draco = new DRACOLoader(); draco.setDecoderPath('./lib187/draco/'); const gl = new GLTFLoader(); gl.setDRACOLoader(draco);
 const NOKTX = new URLSearchParams(location.search).get('ktx') === '0';
 const ktx2 = new KTX2Loader().setTranscoderPath('./lib187/basis/').detectSupport(renderer); gl.setKTX2Loader(ktx2);
-let loaded = 0; const parts = { g: 0, f: 0 }; const upd = () => setProg(.9 * (parts.g + parts.f) / 2);
+// (2026-12-07, the client: "it took 5 minutes to load") the first floor no longer holds up the entry: the ground floor (model, light
+// maps, grid) loads alone and the tour opens on it; the first floor downloads behind it (loadFF at the end) and the stair and lift wait
+// for it. Before: both floors, about 105 MB on a computer and 75 MB on a phone, before the first step.
+const FIRST_F = LV.f.INFO.nodes.some(n => n.id === location.hash.slice(1));      // a link straight to a first-floor spot: load both first
+let loaded = 0; const parts = { g: 0, f: 0 }; const upd = () => setProg(.9 * (FIRST_F ? (parts.g + parts.f) / 2 : parts.g));
+const loadGlb = k => new Promise((res, rej) => gl.load(LV[k].D + (LV[k].V.ktx_model && !NOKTX ? 'office_ktx.glb' : 'office.glb') + LV[k].Q, g => { parts[k] = 1; upd(); res(g); }, e => { if (e.total) { parts[k] = .8 * e.loaded / e.total; upd(); } }, rej));
 const [gG, gF, sky, logoTex] = await Promise.all([
-  ...['g', 'f'].map(k => new Promise((res, rej) => gl.load(LV[k].D + (LV[k].V.ktx_model && !NOKTX ? 'office_ktx.glb' : 'office.glb') + LV[k].Q, g => { parts[k] = 1; upd(); res(g); }, e => { if (e.total) { parts[k] = .8 * e.loaded / e.total; upd(); } }, rej))),
+  loadGlb('g'), FIRST_F ? loadGlb('f') : null,
   new Promise(res => tl.load(LV.g.D + 'sky.jpg' + LV.g.Q, t => { t.colorSpace = THREE.SRGBColorSpace; t.mapping = THREE.EquirectangularReflectionMapping; res(t); }, undefined, () => res(null))),
   new Promise(res => tl.load('v/logo_white.png', t => { t.colorSpace = THREE.SRGBColorSpace; t.flipY = false; res(t); }, undefined, () => res(null)))]);
 LV.g.gltf = gG; LV.f.gltf = gF;
@@ -97,7 +102,7 @@ const DOORS = [];
 // gloss by material where the exported constant roughness is off (the design renders show satin floors and polished stone)
 const GLOSS = { spc: .18, spc_ff: .18, marble_white: .14, marble_black: .12, lift_floor: .16, tile_conf: .22, white_lam: .3, acrylic_blue: .22, vinyl: .4,
   desk_wood: .38, table_wood: .32, cred_wood: .4, walnut: .42, reception_wood: .45, lift_steel: .22, steel_brushed: .28, brass: .25, metal_black: .1, black_matt: .5 };
-for (const k of ['g', 'f']) {
+async function setupLevel(k) {
   const L = LV[k], META = L.META, K = META.K; L.LM = {};
   await Promise.all(Object.keys(META.groups).filter(g => META.groups[g]).map(g => (L.V.ktx && !NOKTX ? ktx2.loadAsync(`${L.D}lm_${g}${MOB ? '_m' : ''}.ktx2${L.Q}`) : loadTex(`${L.D}lm_${g}${MOB ? '_m' : ''}.jpg${L.Q}`)).then(t => { t.channel = 1; L.LM[g] = t; }).catch(() => 0)));
   if (MOB) {                                     // textures down to 512 px before they reach the GPU
@@ -167,6 +172,19 @@ for (const k of ['g', 'f']) {
       }
     });
   }
+  // a closed doorway keeps its old frame, which stood 6 mm proud of the panel and still read as a door (2026-12-07, the lobby -> hall
+  // door the client found extra): meta.cut [x0,y0,z0,x1,y1,z1, material name] in plan metres; that material's faces in the box are hidden
+  if (META.cut && META.cut.length) {
+    root.updateMatrixWorld(true); const Ri = root.matrixWorld.clone().invert(), v = new THREE.Vector3(), M4 = new THREE.Matrix4(), Mi = new THREE.Matrix4();
+    root.traverse(o => {
+      if (!o.isMesh || Array.isArray(o.material)) return; const nm = (o.material.name || '').replace(/\.\d+$/, ''); const bs = META.cut.filter(b => b[6] === nm); if (!bs.length) return;
+      const pa = o.geometry.attributes.position; M4.copy(Ri).multiply(o.matrixWorld); Mi.copy(M4).invert(); let hit = false;
+      for (let i = 0; i < pa.count; i++) { v.fromBufferAttribute(pa, i).applyMatrix4(M4); const px = v.x, py = -v.z, pz = v.y;
+        const b = bs.find(b => px >= b[0] && px <= b[3] && py >= b[1] && py <= b[4] && pz >= b[2] && pz <= b[5]); if (!b) continue;
+        v.set((b[0] + b[3]) / 2, (b[2] + b[5]) / 2, -(b[1] + b[4]) / 2).applyMatrix4(Mi); pa.setXYZ(i, v.x, v.y, v.z); hit = true; }
+      if (hit) { pa.needsUpdate = true; o.geometry.computeBoundingBox(); o.geometry.computeBoundingSphere(); }
+    });
+  }
   root.traverse(o => {
     if (META.groups.hasOwnProperty(o.name)) L.groups[o.name] = o;
     if (!o.isMesh) return;
@@ -207,7 +225,7 @@ for (const k of ['g', 'f']) {
   for (const d of META.doors) { const n = root.getObjectByName(d.name); if (!n) continue;
     DOORS.push({ n, d, lv: k, cx: (d.span[0] + d.span[2]) / 2 - L.dx, cy: (d.span[1] + d.span[3]) / 2, t: 0, hold: 0, base: n.rotation.y, pos: n.position.clone() }); }
   // collision grid
-  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = `${L.D}grid_g.png${L.Q}`; });
+  let img; for (let t = 0; !img; t++) img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = e => t < 2 ? setTimeout(() => res(null), 1500) : rej(e); i.src = `${L.D}grid_g.png${L.Q}${t ? '&r=' + t : ''}`; });
   const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const x = c.getContext('2d'); x.drawImage(img, 0, 0);
   const dd = x.getImageData(0, 0, img.width, img.height).data; const a = new Uint8Array(img.width * img.height);
   for (let i = 0; i < a.length; i++) a[i] = dd[i * 4] > 127 ? 1 : 0;
@@ -226,6 +244,8 @@ for (const k of ['g', 'f']) {
     L.G.D = D; }
   L.STAIRS = (META.stairs || []).map((S, i) => ({ ...S, lv: k, main: k === 'g' && i === 0 }));
 }
+LV.f.STAIRS = [];
+await setupLevel('g'); if (FIRST_F) await setupLevel('f');
 // ---------------------------------------------------------------- probes at runtime
 const PROBE_CACHE = MOB ? 5 : 10;
 const PROBES = { g: [], f: [] }; let probeCur = null, probeWant = null; const probeCache = new Map();
@@ -275,20 +295,21 @@ function probes(dt) {
 }
 // ---------------------------------------------------------------- lifts: centre-opening landing doors; the cab carries you between floors
 const LIFTS = [];
-for (const D_ of DOORS) {
-  if (D_.d.kind !== 'lift') continue;
+function addLifts(lv) { for (const D_ of DOORS) {
+  if (D_.d.kind !== 'lift' || D_.lv !== lv) continue;
   const dx = LV[D_.lv].dx, c = D_.d.cab, cab = [c[0] - dx, c[1], c[2] - dx, c[3]], key = Math.round((cab[0] + cab[2]) * 2) + ':' + Math.round((cab[1] + cab[3]) * 2);
   let F = LIFTS.find(f => f.key === key);
   if (!F) { F = { key, cab, at: 'g', t: { g: 0, f: 0 }, want: { g: 0, f: 0 }, leaves: { g: [], f: [] }, open: {}, busy: false, idle: 0 }; LIFTS.push(F); }
   const o = D_.d.open; F.open[D_.lv] = [o[0] - dx, o[1], o[2] - dx, o[3]]; F.leaves[D_.lv].push(D_); D_.lift = F;
-}
+} }
+addLifts('g');
 const inRect = (r, x, y, m = 0) => x >= r[0] - m && x <= r[2] + m && y >= r[1] - m && y <= r[3] + m;
 const liftBlocked = (k, x, y, m = .02) => LIFTS.some(F => F.open[k] && F.t[k] < .85 && inRect(F.open[k], x, y, m));
 const liftEl = document.getElementById('lift'), fadeEl = document.getElementById('fade'), fadeT = document.getElementById('fadeT');
 const wait = ms => new Promise(r => setTimeout(r, ms));
 let liftCur = null;
 async function ride(F, to) {
-  if (F.busy || to === P.lv) return; F.busy = true; liftEl.classList.remove('on');
+  if (F.busy || to === P.lv) return; if (!LV[to].ready) { ffWait(); return; } F.busy = true; liftEl.classList.remove('on');
   F.want[P.lv] = 0; await wait(1300);
   fadeT.textContent = LV[to].name; fadeEl.classList.add('on'); await wait(900);
   P.lv = to; P.z = LV[to].z; zs = P.z; F.at = to; F.t[to] = 0; await wait(1400);
@@ -319,11 +340,23 @@ function lifts(dt) {
 }
 // the ground floor's stairwell tops (shaft walls, lids) would sit inside the first floor: hide them
 for (const k of Object.keys(LV.g.groups)) if (k.startsWith('x_')) LV.g.groups[k].visible = false;
+LV.g.ready = true;
+// a short note while the first floor is still on its way (the visitor reached the stair top, the lift or a first-floor plan point early)
+const ffNote = document.createElement('div'); ffNote.textContent = 'يُجهَّز الدور الأول… لحظات';
+ffNote.style.cssText = 'position:fixed;left:50%;bottom:22%;transform:translateX(-50%);padding:10px 18px;border-radius:20px;background:rgba(10,16,24,.72);color:#fff;font:15px system-ui,sans-serif;opacity:0;transition:opacity .3s;pointer-events:none;z-index:30';
+document.body.appendChild(ffNote); let ffNoteT = 0;
+function ffWait() { if (LV.f.ready) return;
+  const st = LV.f.state, pc = Math.min(99, Math.round(parts.f / .8 * 100));
+  const tx = st === 'fail' ? 'تعذّر تحميل الدور الأول — اضغط لإعادة المحاولة' : st === 'prep' || pc >= 99 ? 'يُجهَّز الدور الأول… ثوانٍ' : `يُحمَّل الدور الأول… ${pc}%`;
+  if (ffNote.textContent !== tx) ffNote.textContent = tx; ffNote.style.pointerEvents = st === 'fail' ? 'auto' : 'none'; ffNote.style.cursor = st === 'fail' ? 'pointer' : '';
+  ffNote.style.opacity = 1; clearTimeout(ffNoteT); ffNoteT = setTimeout(() => ffNote.style.opacity = 0, st === 'fail' ? 8000 : 2200); }
+// first-floor dressing that needs its model: built when it arrives
+const headHouses = [];
+function buildFF() {
 if (LV.f.groups.site) LV.f.groups.site.visible = false;        // the paving belongs to the ground floor only
 // the escape stairs climb on from the first floor toward the roof, which is not modelled: their tops opened on the sky (2026-12-06,
 // the user's phone photos). A closed head-house over each (walls just behind the shaft walls, a lid, no floor) and a steel roof door
 // on the wall beside the top step.
-const headHouses = [];
 for (const S of LV.f.STAIRS || []) {
   const [x0, y0, x1, y1] = S.box, e = .03; let top = { h: -1, x: 0, y: 0 };
   for (let j = 0; j < S.h; j++) for (let i = 0; i < S.w; i++) { const h = S.hm[j * S.w + i]; if (h > top.h) top = { h, x: x0 + (i + .5) / S.res, y: y0 + (j + .5) / S.res }; }
@@ -351,14 +384,16 @@ for (const S of LV.f.STAIRS || []) {
   else { door.position.set(top.x, zc, -y0 - .01); door.rotation.y = Math.PI; }
   door.name = 'roofdoor'; LV.f.root.add(door); headHouses.push(door);
 }
+}
+if (FIRST_F) { buildFF(); addLifts('f'); LV.f.ready = true; }
 // ---------------------------------------------------------------- geometry queries (x, y in the ground-floor frame)
 const RAD = .24;
-const blockedL = (L, x, y) => { const G = L.G, xx = x + L.dx; const i = Math.floor(xx * G.res), j = G.h - 1 - Math.floor(y * G.res); if (i < 0 || j < 0 || i >= G.w || j >= G.h) return true; return G.a[j * G.w + i] === 1; };
+const blockedL = (L, x, y) => { const G = L.G, xx = x + L.dx; if (!G) return true; const i = Math.floor(xx * G.res), j = G.h - 1 - Math.floor(y * G.res); if (i < 0 || j < 0 || i >= G.w || j >= G.h) return true; return G.a[j * G.w + i] === 1; };
 const inReg = (S, x, y, m = 0) => { const r = S.region, xx = x + LV[S.lv].dx; return xx >= r[0] - m && xx <= r[2] + m && y >= r[1] - m && y <= r[3] + m; };
 const hmS = (S, x, y) => { const xx = x + LV[S.lv].dx; const i = Math.floor((xx - S.box[0]) * S.res), j = Math.floor((y - S.box[1]) * S.res);
   if (i < 0 || j < 0 || i >= S.w || j >= S.h) return -1; return S.hm[j * S.w + i]; };
 function freeLevel(k, x, y, rad = RAD) {
-  const L = LV[k], G = L.G, i = Math.floor((x + L.dx) * G.res), j = G.h - 1 - Math.floor(y * G.res);
+  const L = LV[k], G = L.G; if (!G) return false; const i = Math.floor((x + L.dx) * G.res), j = G.h - 1 - Math.floor(y * G.res);
   if (i < 0 || j < 0 || i >= G.w || j >= G.h) return false;
   if ((G.D[j * G.w + i] - .5) / G.res < rad) return false;               // nearest blocked cell's edge closer than the walker's radius
   if (L.STAIRS.some(S => inReg(S, x, y, rad))) return false;
@@ -423,7 +458,7 @@ canvas.addEventListener('pointerup', endPtr); canvas.addEventListener('pointerca
 const ray = new THREE.Raycaster();
 function tapAt(e) {
   ray.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1), cam);
-  const roots = ['g', 'f'].filter(k => LV[k].root.visible).map(k => LV[k].root);
+  const roots = ['g', 'f'].filter(k => LV[k].root && LV[k].root.visible).map(k => LV[k].root);
   const hits = ray.intersectObjects(roots, true).filter(h => h.object.visible && !(h.object.material && h.object.material.transparent && h.object.material.opacity < .5));
   if (!hits.length) return;
   const h0 = hits[0]; let o = h0.object, D_ = null; while (o && !(D_ = DOORS.find(d => d.n === o))) o = o.parent;
@@ -502,7 +537,9 @@ function tryMove(nx, ny) {
       if (h >= 0 && Math.abs(LV[P.lv].z + h - P.z) < .35 && freeStair(S, nx, ny, LV[P.lv].z + h)) { P.st = S; P.x = nx; P.y = ny; P.z = LV[P.lv].z + h; return true; }
     }
     // from the first floor onto the top of the main stair
-    if (P.lv === 'f') { const S = LV.g.STAIRS[0]; if (S && Math.abs(hmS(S, nx, ny) - 4.5) < .2 && freeStair(S, nx, ny, 4.5)) { P.st = S; P.lv = 'g'; P.x = nx; P.y = ny; P.z = 4.5; return true; } }
+    // (2026-12-07, the client: "the stair takes you up but not down"): the first in-region step under the landing is 4.18-4.35 m,
+    // which the old 0.2 m test refused, so the walker stopped at the top. Same 0.45 m tolerance as on the flights.
+    if (P.lv === 'f') { const S = LV.g.STAIRS[0], h_ = S ? hmS(S, nx, ny) : -1; if (S && h_ > 3.9 && Math.abs(h_ - 4.5) < .45 && freeStair(S, nx, ny, h_)) { P.st = S; P.lv = 'g'; P.x = nx; P.y = ny; P.z = h_; return true; } }
     if (nx !== P.x && freeLevel(P.lv, nx, P.y)) { P.x = nx; return true; }
     if (ny !== P.y && freeLevel(P.lv, P.x, ny)) { P.y = ny; return true; }
     return false;
@@ -536,7 +573,8 @@ function cull() {
   let nearStair = MS && Math.hypot(P.x - (MS.region[0] + MS.region[2]) / 2, P.y - (MS.region[1] + MS.region[3]) / 2) < 9;
   if (nearStair && !P.st && WELL) { cam.updateMatrixWorld(); _pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse); _fr.setFromProjectionMatrix(_pm); nearStair = _fr.intersectsBox(WELL); }
   LV.g.root.visible = P.lv === 'g' && !P.st || !!P.st || nearStair || P.z < 2.6;
-  LV.f.root.visible = P.lv === 'f' || !!P.st || nearStair || P.z > 2.6;
+  if (LV.f.root) LV.f.root.visible = !!LV.f.ready && (P.lv === 'f' || !!P.st || nearStair || P.z > 2.6);
+  if (P.st && P.st.main && P.z > 3.9 && !LV.f.ready) ffWait();             // at the top of the stair before the first floor has arrived
 }
 let zs = P.z;
 // one bad frame must never stop the walk: an error in the step is logged once and the walk goes on
@@ -594,7 +632,7 @@ function togglePlan() { if (planEl.classList.toggle('on')) drawPlan(P.z > 2.6 ? 
 // a plan node that sits too close to furniture would drop the visitor where they cannot move: land on the nearest free spot (QA reach check)
 function nearestFree(k, x, y) { const m = RAD + .06; if (freeLevel(k, x, y, m)) return [x, y];
   for (let r = .1; r <= 2.5; r += .1) for (let a = 0; a < 6.283; a += .1 / r) { const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r; if (freeLevel(k, px, py, m)) return [px, py]; } return [x, y]; }
-function jump(n) { stopAuto(); planEl.classList.remove('on'); [P.x, P.y] = nearestFree(n.lv, n.x, n.y); P.lv = n.lv; P.st = null; P.z = LV[n.lv].z; zs = P.z; P.vx = P.vy = 0; setYawFromAz(n.yaw); P.pitch = P.tpitch = -.04; }
+function jump(n) { if (!LV[n.lv].ready) { ffWait(); return; } stopAuto(); planEl.classList.remove('on'); [P.x, P.y] = nearestFree(n.lv, n.x, n.y); P.lv = n.lv; P.st = null; P.z = LV[n.lv].z; zs = P.z; P.vx = P.vy = 0; setYawFromAz(n.yaw); P.pitch = P.tpitch = -.04; }
 document.getElementById('planBtn').onclick = togglePlan; document.getElementById('planX').onclick = () => planEl.classList.remove('on');
 document.querySelectorAll('[data-pf]').forEach(b => b.onclick = () => drawPlan(b.dataset.pf));
 await FX.setup(LV); FX.bind({ P, DOORS, LIFTS, PU });
@@ -602,7 +640,7 @@ await FX.setup(LV); FX.bind({ P, DOORS, LIFTS, PU });
 const hintEl = document.getElementById('hint'); function hideHint() { hintEl.style.opacity = 0; }
 scene.traverse(o => { if (o.isMesh) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { for (const k of ['map', 'lightMap']) if (m[k] && renderer.initTexture) renderer.initTexture(m[k]); }); });
 if (HAS_PROBES) { const p0 = probeFor(P.lv, P.x, P.y); if (p0) { const t0 = await probeLoad(p0); if (t0) probeApply(p0, t0); } }
-place(); LV.g.root.visible = LV.f.root.visible = true; await renderer.compileAsync(scene, cam);
+place(); LV.g.root.visible = true; if (LV.f.root) LV.f.root.visible = true; await renderer.compileAsync(scene, cam);
 // draw EVERY mesh once while the veil is up (culling off): Chrome on Windows (ANGLE / Direct3D) builds each shader on its first draw,
 // and on an integrated GPU that took 2-14 s per new material in the walk. Done here, the walk itself never stalls on a shader.
 { const fc = []; scene.traverse(o => { if (o.frustumCulled) { fc.push(o); o.frustumCulled = false; } }); FX.render(typeof dt === 'number' ? dt : 1 / 30); for (const o of fc) o.frustumCulled = true; }
@@ -619,3 +657,30 @@ setProg(1); const enter = document.getElementById('enter'); document.getElementB
 enter.onclick = () => { document.getElementById('veil').classList.add('off'); setTimeout(hideHint, 6000); };
 window.__walk = { FX, P, keys, step, place, draw: () => { place(); cull(); hud(); FX.render(typeof dt === 'number' ? dt : 1 / 30); }, jump: id => jump(NODES.find(n => n.id === id)),
   tp: (lv, x, y, yaw = 0, pitch = -.04) => { P.lv = lv; P.st = null; P.x = x - LV[lv].dx; P.y = y; P.z = LV[lv].z; zs = P.z; P.vx = P.vy = 0; setYawFromAz(yaw); P.pitch = P.tpitch = pitch; }, GPU, renderer, scene, cam, LV, DOORS, LIFTS, ride, ktx2, TIER, get PR() { return PR; }, PROBES, PROBE_MATS, PU, probeFor, get probe() { return probeCur; }, walkTo, AUTO, tryMove, freeLevel, hmS };
+// ---------------------------------------------------------------- the first floor, loaded behind the ground floor
+// its shaders are built off the walk's frames where the browser can (parallel compile); most share the ground floor's programs anyway
+// (2026-12-08, the client: the stair top said "the first floor is being prepared" and never finished) every step that can hang now has
+// a way out: the download restarts when it stalls or drops (3 tries), the shader warm-up waits 5 s at most (compileAsync polls a
+// driver flag that some phones never set), and a failure says so with a tap to try again instead of the open-ended note.
+const loadGlbR = async k => { for (let t = 0; ; t++) { try { return await new Promise((res, rej) => {
+    let tm = 0; const arm = () => { clearTimeout(tm); tm = setTimeout(() => rej(new Error('download stalled')), 45000); }; arm();
+    gl.load(LV[k].D + 'office.glb' + LV[k].Q + (t ? '&r=' + t : ''), g => { clearTimeout(tm); parts[k] = 1; upd(); res(g); },
+      e => { if (e.total && e.loaded >= e.total) clearTimeout(tm); else arm(); if (e.total) { parts[k] = .8 * e.loaded / e.total; upd(); } },
+      e => { clearTimeout(tm); rej(e); }); });
+  } catch (e) { if (t >= 2) throw e; console.warn('first floor download, retrying', e); parts[k] = 0; await wait(2000 * (t + 1)); } } };
+let ffJob = null;
+async function loadFF() {
+  LV.f.state = 'load';
+  if (!LV.f.gltf) LV.f.gltf = await loadGlbR('f');
+  LV.f.state = 'prep';
+  if (LV.f.root && !LV.f.G) { scene.remove(LV.f.root); LV.f.root = null; for (let i = DOORS.length - 1; i >= 0; i--) if (DOORS[i].lv === 'f') DOORS.splice(i, 1); }
+  if (!LV.f.root) { await setupLevel('f'); buildFF(); addLifts('f'); }
+  LV.f.root.traverse(o => { if (o.isMesh) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { for (const k of ['map', 'lightMap']) if (m[k] && renderer.initTexture) renderer.initTexture(m[k]); }); });
+  try { LV.f.root.visible = true; const cp_ = renderer.compileAsync(LV.f.root, cam, scene); LV.f.root.visible = false;
+    await Promise.race([cp_, wait(5000)]); } catch (e) { LV.f.root.visible = false; console.warn('first floor compile', e); }
+  LV.f.ready = true; LV.f.state = 'ok'; ffNote.style.opacity = 0;
+  try { if (typeof FX !== 'undefined' && FX.refresh) await FX.refresh(); } catch (e) { console.warn('first floor shadows', e); }
+}
+const startFF = () => ffJob = loadFF().catch(e => { console.error('first floor', e); LV.f.state = 'fail'; ffWait(); });
+ffNote.addEventListener('click', () => { if (LV.f.state === 'fail') { LV.f.state = 'load'; ffWait(); startFF(); } });
+window.__walk.ffReady = FIRST_F ? Promise.resolve() : startFF();
