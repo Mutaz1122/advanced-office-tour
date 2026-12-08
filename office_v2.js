@@ -4,7 +4,7 @@ import * as THREE from './lib187/three.module.js';
 import { GLTFLoader } from './lib187/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from './lib187/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from './lib187/addons/loaders/KTX2Loader.js';
-import { createFX } from './fx_v2.js?v=1796738281';
+import { createFX } from './fx_v2.js?v=1796739108';
 // phones (iPhone Safari above all) get a lighter build: half-size lightmaps, 512 px textures; errors show on the entry screen instead of a blank page
 const MOB = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
 let failLock = false;
@@ -53,7 +53,8 @@ const ktx2 = new KTX2Loader().setTranscoderPath('./lib187/basis/').detectSupport
 // for it. Before: both floors, about 105 MB on a computer and 75 MB on a phone, before the first step.
 const FIRST_F = LV.f.INFO.nodes.some(n => n.id === location.hash.slice(1));      // a link straight to a first-floor spot: load both first
 let loaded = 0; const parts = { g: 0, f: 0 }; const upd = () => setProg(.9 * (FIRST_F ? (parts.g + parts.f) / 2 : parts.g));
-const loadGlb = k => new Promise((res, rej) => gl.load(LV[k].D + (LV[k].V.ktx_model && !NOKTX ? 'office_ktx.glb' : 'office.glb') + LV[k].Q, g => { parts[k] = 1; upd(); res(g); }, e => { if (e.total) { parts[k] = .8 * e.loaded / e.total; upd(); } }, rej));
+const glbName = k => LV[k].V.ktx_model && !NOKTX ? 'office_ktx.glb' : 'office.glb';                 // one place for the file name: the published page swaps in the KTX2 model here
+const loadGlb = k => new Promise((res, rej) => gl.load(LV[k].D + glbName(k) + LV[k].Q, g => { parts[k] = 1; upd(); res(g); }, e => { if (e.total) { parts[k] = .8 * e.loaded / e.total; upd(); } }, rej));
 const [gG, gF, sky, logoTex] = await Promise.all([
   loadGlb('g'), FIRST_F ? loadGlb('f') : null,
   new Promise(res => tl.load(LV.g.D + 'sky.jpg' + LV.g.Q, t => { t.colorSpace = THREE.SRGBColorSpace; t.mapping = THREE.EquirectangularReflectionMapping; res(t); }, undefined, () => res(null))),
@@ -663,7 +664,7 @@ window.__walk = { FX, P, keys, step, place, draw: () => { place(); cull(); hud()
 // driver flag that some phones never set), and a failure says so with a tap to try again instead of the open-ended note.
 const loadGlbR = async k => { for (let t = 0; ; t++) { try { return await new Promise((res, rej) => {
     let tm = 0; const arm = () => { clearTimeout(tm); tm = setTimeout(() => rej(new Error('download stalled')), 45000); }; arm();
-    gl.load(LV[k].D + 'office.glb' + LV[k].Q + (t ? '&r=' + t : ''), g => { clearTimeout(tm); parts[k] = 1; upd(); res(g); },
+    gl.load(LV[k].D + glbName(k) + LV[k].Q + (t ? '&r=' + t : ''), g => { clearTimeout(tm); parts[k] = 1; upd(); res(g); },
       e => { if (e.total && e.loaded >= e.total) clearTimeout(tm); else arm(); if (e.total) { parts[k] = .8 * e.loaded / e.total; upd(); } },
       e => { clearTimeout(tm); rej(e); }); });
   } catch (e) { if (t >= 2) throw e; console.warn('first floor download, retrying', e); parts[k] = 0; await wait(2000 * (t + 1)); } } };
