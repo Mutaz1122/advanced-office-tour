@@ -4,7 +4,7 @@ import * as THREE from './lib187/three.module.js';
 import { GLTFLoader } from './lib187/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from './lib187/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from './lib187/addons/loaders/KTX2Loader.js';
-import { createFX } from './gpu_v2.js?v=1796761422';
+import { createFX } from './gpu_v2.js?v=1796767040';
 import * as G from './lib187/three.webgpu.js';
 // phones (iPhone Safari above all) get a lighter build: half-size lightmaps, 512 px textures; errors show on the entry screen instead of a blank page
 const MOB = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));

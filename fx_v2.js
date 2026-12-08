@@ -174,17 +174,17 @@ export function createFX({ renderer, scene, cam, TIER, MOB }) {
 		if (u.gloss) fs = fs.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor *= mix( 0.72, 1.35, fxNoise( vWPos * 1.7 ) * 0.6 + fxNoise( vWPos * 7.3 ) * 0.4 );');
 		if (u.paper) fs = fs.replace('#include <color_fragment>', `#include <color_fragment>
 	{ vec3 wn_ = normalize( cross( dFdx( vWPos ), dFdy( vWPos ) ) ); float h_ = abs( wn_.x ) > abs( wn_.z ) ? vWPos.z : vWPos.x;
-	  float fw_ = max( fwidth( h_ ), fwidth( vWPos.y ) );
-	  float warp_ = fxNoise( vec3( h_ * 240.0, vWPos.y * 9.0, 1.0 ) ) - 0.5, weft_ = fxNoise( vec3( h_ * 9.0, vWPos.y * 240.0, 5.0 ) ) - 0.5;
-	  float slub_ = fxNoise( vec3( h_ * 30.0, vWPos.y * 2.2, 9.0 ) ) - 0.5;
-	  float kf_ = clamp( 1.6 - fw_ * 500.0, 0.0, 1.0 ), ks_ = clamp( 1.5 - fw_ * 60.0, 0.0, 1.0 );
-	  // heavy commercial vinyl (2026-12-08 review: the fine weave alone read as paint): horizontal grasscloth fibres, visible across a room,
-	  // and the roll seams every 1.37 m (54" commercial width), each a soft 1.5 mm line that fades out before it can alias
-	  float fib_ = fxNoise( vec3( h_ * 2.6, vWPos.y * 85.0, 3.0 ) ) - 0.5, fib2_ = fxNoise( vec3( h_ * 7.0, vWPos.y * 260.0, 7.0 ) ) - 0.5;
-	  float kfib_ = clamp( 1.6 - fw_ * 90.0, 0.0, 1.0 ), kfib2_ = clamp( 1.5 - fw_ * 280.0, 0.0, 1.0 );
-	  float sd_ = abs( fract( h_ / 1.37 + 0.5 ) - 0.5 ) * 1.37, seam_ = 1.0 - smoothstep( 0.0008, 0.0008 + max( fw_, 0.0008 ), sd_ );
-	  float kse_ = clamp( 2.2 - fw_ * 450.0, 0.0, 1.0 );
-	  diffuseColor.rgb *= 1.0 + ( 0.06 * warp_ + 0.045 * weft_ ) * kf_ + 0.05 * slub_ * ks_ + 0.13 * fib_ * kfib_ + 0.07 * fib2_ * kfib2_ - 0.09 * seam_ * kse_; }`);
+	  // heavy commercial vinyl: horizontal grasscloth fibres, a slow slub, and the roll seams every 1.37 m (54" commercial width).
+	  // 2026-12-08 (the user: "the quality looks lower, it pixelates"): the r14 version drew 240-260 lines/m and faded them only past
+	  // the pixel size, so they broke into jagged noise and shimmer. Every band now fades out before half a cycle fits in one pixel
+	  // (f * pixel < 0.25), measured per axis, and the sub-centimetre weave is gone (unreadable beyond arm's length, costly everywhere)
+	  float fh_ = max( fwidth( h_ ), 1e-5 ), fy_ = max( fwidth( vWPos.y ), 1e-5 ), s_ = 0.0;
+	  float k1_ = 1.0 - smoothstep( 0.1, 0.25, 85.0 * fy_ ); if ( k1_ > 0.0 ) s_ += 0.09 * k1_ * ( fxNoise( vec3( h_ * 2.6, vWPos.y * 85.0, 3.0 ) ) - 0.5 );
+	  float k2_ = 1.0 - smoothstep( 0.1, 0.25, 34.0 * fy_ ); if ( k2_ > 0.0 ) s_ += 0.06 * k2_ * ( fxNoise( vec3( h_ * 1.4, vWPos.y * 34.0, 7.0 ) ) - 0.5 );
+	  float k3_ = 1.0 - smoothstep( 0.1, 0.25, 30.0 * fh_ ); if ( k3_ > 0.0 ) s_ += 0.04 * k3_ * ( fxNoise( vec3( h_ * 30.0, vWPos.y * 2.2, 9.0 ) ) - 0.5 );
+	  float kse_ = 1.0 - smoothstep( 0.0006, 0.0012, fh_ );
+	  if ( kse_ > 0.0 ) { float sd_ = abs( fract( h_ / 1.37 + 0.5 ) - 0.5 ) * 1.37; s_ -= 0.08 * kse_ * ( 1.0 - smoothstep( 0.0008, 0.0008 + fh_ * 1.5, sd_ ) ); }
+	  diffuseColor.rgb *= 1.0 + s_; }`);
 		if (u.paint) fs = fs.replace('#include <color_fragment>', '#include <color_fragment>\n\tdiffuseColor.rgb *= 1.0 + 0.05 * ( fxNoise( vWPos * 0.55 ) - 0.5 ) + 0.02 * ( fxNoise( vWPos * 3.1 ) - 0.5 );');
 		if (OPT.sun) { head += 'uniform vec2 fxShadowJitter;\n'; shader.uniforms.fxShadowJitter = SHJ;
 			fs = fs.replace('#include <shadowmap_pars_fragment>', THREE.ShaderChunk.shadowmap_pars_fragment.split('interleavedGradientNoise( gl_FragCoord.xy )').join('interleavedGradientNoise( gl_FragCoord.xy + fxShadowJitter )')); }
