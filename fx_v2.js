@@ -64,7 +64,7 @@ const QUAD_VS = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4( p
 export function createFX({ renderer, scene, cam, TIER, MOB }) {
 	const OPT = {
 		sun: flag('sun', true), mirror: flag('mirror', TIER === 'desktop'), ao: flag('ao', TIER === 'desktop'), bloom: flag('bloom', TIER === 'desktop'),
-		refine: flag('refine', true), dyn: num('dyn', TIER === 'desktop' ? 1 : TIER === 'laptop' ? .6 : .72), meter: flag('meter', true), dir: flag('dir', true), wear: flag('wear', true), bicubic: flag('bicubic', true),
+		refine: flag('refine', true), dyn: num('dyn', TIER === 'desktop' ? 1 : TIER === 'laptop' ? .6 : .72), meter: flag('meter', true), dir: flag('dir', true), wear: flag('wear', true), bicubic: flag('bicubic', true), paper: flag('paper', true),
 	};
 	const GRADE = { exposure: num('ev', 1.15), contrast: num('contrast', 1.18), saturation: num('sat', 1.0), meterK: num('meterk', .94), lcal: num('lcal', -1.6), tau: 1.2 };
 	const HDR = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
@@ -153,6 +153,9 @@ export function createFX({ renderer, scene, cam, TIER, MOB }) {
 		if (OPT.mirror && grp.endsWith('_floor') && MIRROR_NAMES.has(name)) u.mirror = 1;
 		if (OPT.wear && m.roughness < .5) u.gloss = 1;
 		// walls: one even coat of paint. No paint noise, no plaster relief, no direction map (they read as patches) (2026-12-02)
+		// (2026-12-08, client file p5/p32/p54/p58: "all wall paint to be changed to commercial wallpaper; white finishes to heavy
+		// wallpaper"): painted walls get a woven wallpaper (linen weave in the wall plane, faded out where a pixel covers several threads)
+		if (OPT.paper && grp.endsWith('_walls') && /^wall_(white|beige|greige)$/.test(name)) u.paper = 1;
 		if (OPT.dir && L.META.dirmaps && L.META.dirmaps.includes(grp) && !grp.endsWith('_walls')) {
 			if (!m.normalMap && /^carpet_/.test(name)) {
 				const src = { carpet_oo: 'carpet_oo_n', carpet_tiles: 'carpet_dir_n', carpet_gm: 'carpet_ceo_n', carpet_ceo: 'carpet_ceo_n' }[name];
@@ -169,12 +172,25 @@ export function createFX({ renderer, scene, cam, TIER, MOB }) {
 		if (u.mirror) { Object.assign(shader.uniforms, MIR); head += 'uniform sampler2D uMirror; uniform mat4 uMirrorMatrix; uniform float uMirrorOn, uMirrorY, uMirrorLod;\n#define USE_MIRROR\n'; }
 		fs = fs.replace('radiance += iblRadiance * pOcc_ * uProbeGain;', MIRROR_GLSL);
 		if (u.gloss) fs = fs.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor *= mix( 0.72, 1.35, fxNoise( vWPos * 1.7 ) * 0.6 + fxNoise( vWPos * 7.3 ) * 0.4 );');
+		if (u.paper) fs = fs.replace('#include <color_fragment>', `#include <color_fragment>
+	{ vec3 wn_ = normalize( cross( dFdx( vWPos ), dFdy( vWPos ) ) ); float h_ = abs( wn_.x ) > abs( wn_.z ) ? vWPos.z : vWPos.x;
+	  float fw_ = max( fwidth( h_ ), fwidth( vWPos.y ) );
+	  float warp_ = fxNoise( vec3( h_ * 240.0, vWPos.y * 9.0, 1.0 ) ) - 0.5, weft_ = fxNoise( vec3( h_ * 9.0, vWPos.y * 240.0, 5.0 ) ) - 0.5;
+	  float slub_ = fxNoise( vec3( h_ * 30.0, vWPos.y * 2.2, 9.0 ) ) - 0.5;
+	  float kf_ = clamp( 1.6 - fw_ * 500.0, 0.0, 1.0 ), ks_ = clamp( 1.5 - fw_ * 60.0, 0.0, 1.0 );
+	  // heavy commercial vinyl (2026-12-08 review: the fine weave alone read as paint): horizontal grasscloth fibres, visible across a room,
+	  // and the roll seams every 1.37 m (54" commercial width), each a soft 1.5 mm line that fades out before it can alias
+	  float fib_ = fxNoise( vec3( h_ * 2.6, vWPos.y * 85.0, 3.0 ) ) - 0.5, fib2_ = fxNoise( vec3( h_ * 7.0, vWPos.y * 260.0, 7.0 ) ) - 0.5;
+	  float kfib_ = clamp( 1.6 - fw_ * 90.0, 0.0, 1.0 ), kfib2_ = clamp( 1.5 - fw_ * 280.0, 0.0, 1.0 );
+	  float sd_ = abs( fract( h_ / 1.37 + 0.5 ) - 0.5 ) * 1.37, seam_ = 1.0 - smoothstep( 0.0008, 0.0008 + max( fw_, 0.0008 ), sd_ );
+	  float kse_ = clamp( 2.2 - fw_ * 450.0, 0.0, 1.0 );
+	  diffuseColor.rgb *= 1.0 + ( 0.06 * warp_ + 0.045 * weft_ ) * kf_ + 0.05 * slub_ * ks_ + 0.13 * fib_ * kfib_ + 0.07 * fib2_ * kfib2_ - 0.09 * seam_ * kse_; }`);
 		if (u.paint) fs = fs.replace('#include <color_fragment>', '#include <color_fragment>\n\tdiffuseColor.rgb *= 1.0 + 0.05 * ( fxNoise( vWPos * 0.55 ) - 0.5 ) + 0.02 * ( fxNoise( vWPos * 3.1 ) - 0.5 );');
 		if (OPT.sun) { head += 'uniform vec2 fxShadowJitter;\n'; shader.uniforms.fxShadowJitter = SHJ;
 			fs = fs.replace('#include <shadowmap_pars_fragment>', THREE.ShaderChunk.shadowmap_pars_fragment.split('interleavedGradientNoise( gl_FragCoord.xy )').join('interleavedGradientNoise( gl_FragCoord.xy + fxShadowJitter )')); }
 		shader.fragmentShader = head + fs;
 	}
-	const key = m => { const u = (m.userData && m.userData.fx) || {}; return (OPT.bicubic ? 'b' : '') + (u.dirMap ? 'd' : '') + (u.mirror ? 'm' : '') + (u.gloss ? 'g' : '') + (u.paint ? 'p' : ''); };
+	const key = m => { const u = (m.userData && m.userData.fx) || {}; return (OPT.bicubic ? 'b' : '') + (u.dirMap ? 'd' : '') + (u.mirror ? 'm' : '') + (u.gloss ? 'g' : '') + (u.paint ? 'p' : '') + (u.paper ? 'w' : ''); };
 	function mesh(o, grp, isDoor) {
 		if (/^far_/.test(o.name)) { o.visible = false; return; }        // older bakes exported the panorama's ground plane
 		const mats = Array.isArray(o.material) ? o.material : [o.material];

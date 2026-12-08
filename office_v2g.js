@@ -4,7 +4,7 @@ import * as THREE from './lib187/three.module.js';
 import { GLTFLoader } from './lib187/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from './lib187/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from './lib187/addons/loaders/KTX2Loader.js';
-import { createFX } from './gpu_v2.js?v=1796739108';
+import { createFX } from './gpu_v2.js?v=1796761422';
 import * as G from './lib187/three.webgpu.js';
 // phones (iPhone Safari above all) get a lighter build: half-size lightmaps, 512 px textures; errors show on the entry screen instead of a blank page
 const MOB = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
@@ -12,7 +12,10 @@ let failLock = false;
 const fail = (msg, lock) => { if (failLock) return; failLock = !!lock; const el = document.getElementById('pct'); if (el) { el.textContent = msg; el.style.color = '#e8b4a0'; } };
 addEventListener('error', e => fail('تعذّر التحميل: ' + (e.message || 'خطأ')));
 addEventListener('unhandledrejection', e => fail('تعذّر التحميل: ' + ((e.reason && e.reason.message) || e.reason || 'خطأ')));
-const prog = document.getElementById('prog'), pct = document.getElementById('pct'); const setProg = f => { prog.style.width = Math.round(f * 100) + '%'; pct.textContent = Math.round(f * 100) + '%'; };
+const prog = document.getElementById('prog'), pct = document.getElementById('pct'); let progV = 0; const setProg = f => { f = Math.max(progV, Math.min(1, f)); progV = f; prog.style.width = Math.round(f * 100) + '%'; pct.textContent = Math.round(f * 100) + '%'; };
+// after the downloads the page still builds both floors, the sun shadow and every shader (~12 s on a laptop): each step has its own band
+// of the bar, and inside a band the bar creeps toward the band's end (never past it) so it does not look stuck
+let phaseT = 0; const phase = (a, b) => { clearInterval(phaseT); setProg(a); phaseT = setInterval(() => setProg(progV + (b - progV) * .06), 250); };
 const SUF = new URLSearchParams(location.search).get('d'); const DS = SUF ? '_' + SUF : '';        // ?d=r1 -> trial bakes in vg_r1/, vf_r1/
 const LV = { g: { D: `vg${DS}/`, info: 'gf_info.json', z: 0, name: 'الدور الأرضي' }, f: { D: `vf${DS}/`, info: 'ff_info.json', z: 4.5, name: 'الدور الأول' } };
 for (const k in LV) {
@@ -52,9 +55,29 @@ const ktx2 = new KTX2Loader().setTranscoderPath('./lib187/basis/').detectSupport
 // (2026-12-07, the client: "it took 5 minutes to load") the first floor no longer holds up the entry: the ground floor (model, light
 // maps, grid) loads alone and the tour opens on it; the first floor downloads behind it (loadFF at the end) and the stair and lift wait
 // for it. Before: both floors, about 105 MB on a computer and 75 MB on a phone, before the first step.
-const FIRST_F = LV.f.INFO.nodes.some(n => n.id === location.hash.slice(1));      // a link straight to a first-floor spot: load both first
-let loaded = 0; const parts = { g: 0, f: 0 }; const upd = () => setProg(.9 * (FIRST_F ? (parts.g + parts.f) / 2 : parts.g));
 const glbName = k => LV[k].V.ktx_model && !NOKTX ? 'office_ktx.glb' : 'office.glb';                 // one place for the file name: the published page swaps in the KTX2 model here
+// (2026-12-08, the user: "loading everything at the start is better") both floors load before the entry again; the lazy path (loadFF,
+// the stair and lift wait) stays below for a later choice but does not run while FIRST_F is true.
+const FIRST_F = true;
+let loaded = 0; const parts = { g: 0, f: 0 };
+// ---- the loading bar counts real bytes (2026-12-08, the user: "make sure the bar shows the true share loaded"). The two models and the
+// light maps are about 97 % of the entry download; their sizes come from version.json ("sizes", written by add_sizes.py at build/deploy)
+// and fetch is wrapped while loading so each file's bytes are counted as they stream in. Without sizes: model downloads only, as before.
+const lmExt = k => LV[k].V.ktx && !NOKTX ? 'ktx2' : 'jpg';                                                        // the published page swaps in KTX2 here
+const BYTES = { want: {}, got: {} };
+for (const k of ['g', 'f']) { const L = LV[k], S = L.V.sizes || {};
+  const names = [glbName(k), ...Object.keys(L.META.groups).filter(g => L.META.groups[g]).map(g => `lm_${g}${MOB ? '_m' : ''}.${lmExt(k)}`)];
+  for (const f of names) if (S[f]) BYTES.want[L.D + f] = S[f]; }
+const BYTES_T = Object.values(BYTES.want).reduce((a, b) => a + b, 0);
+const byteFrac = () => { let s_ = 0; for (const p_ in BYTES.want) s_ += Math.min(BYTES.got[p_] || 0, BYTES.want[p_]); return s_ / BYTES_T; };
+const upd = () => setProg(BYTES_T ? .82 * byteFrac() : .8 * (FIRST_F ? (parts.g + parts.f) / 2 : parts.g));
+const fetch0 = window.fetch;
+if (BYTES_T) window.fetch = async function (u) {
+  const r = await fetch0.apply(this, arguments); const path = new URL(u && u.url ? u.url : String(u), location.href).pathname;
+  const p_ = Object.keys(BYTES.want).find(q => path.endsWith('/' + q)); if (!p_ || !r.ok || !r.body) return r;
+  const rd = r.body.getReader(); BYTES.got[p_] = 0;
+  return new Response(new ReadableStream({ async pull(c) { const { done, value } = await rd.read(); if (done) { c.close(); return; } BYTES.got[p_] += value.byteLength; upd(); c.enqueue(value); },
+    cancel(e) { rd.cancel(e); } }), { status: r.status, statusText: r.statusText, headers: r.headers }); };
 const loadGlb = k => new Promise((res, rej) => gl.load(LV[k].D + glbName(k) + LV[k].Q, g => { parts[k] = 1; upd(); res(g); }, e => { if (e.total) { parts[k] = .8 * e.loaded / e.total; upd(); } }, rej));
 const [gG, gF, sky, logoTex] = await Promise.all([
   loadGlb('g'), FIRST_F ? loadGlb('f') : null,
@@ -94,11 +117,26 @@ function probePatch(shader) {
     .replace('#include <envmap_physical_pars_fragment>', ENV_PARS).replace('#include <lights_fragment_maps>', LIGHT_MAPS);
 }
 function useProbe(m, k = 1) { m.onBeforeCompile = sh => { probePatch(sh); FX.patch(sh, m); }; m.customProgramCacheKey = () => 'probe' + FX.key(m); PROBE_MATS.push({ m, k }); return m; }
-const LOGO = { logo_warm: 0xffd9a8, logo_white: 0xffffff, logo_gold: 0xc9a66b };
+const LOGO = { logo_warm: 0xffd9a8, logo_white: 0xffffff, logo_gold: 0xc9a66b, logo_teal: 0x2a8a90 };
+// the executive lounge sign (review rv2, M12): the Arabic line above the English one, printed on a quad the bake leaves (sign_lounge)
+let SIGN_M = null;
+function signMat() {
+  if (SIGN_M) return SIGN_M;
+  const cv = document.createElement('canvas'); cv.width = 2048; cv.height = 578; const tx = new THREE.CanvasTexture(cv);
+  tx.colorSpace = THREE.SRGBColorSpace; tx.anisotropy = 8;
+  const draw = () => { const c = cv.getContext('2d'); c.clearRect(0, 0, cv.width, cv.height); c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+    c.direction = 'rtl'; c.fillStyle = '#2a8a90'; c.font = '600 250px "IBM Plex Sans Arabic", Tahoma, sans-serif'; c.fillText('ثقافة التميز', 1024, 300);
+    c.direction = 'ltr'; c.fillStyle = '#4a4440'; c.font = '400 120px "IBM Plex Sans Arabic", "Segoe UI", sans-serif'; c.fillText('Culture Of Excellence', 1024, 500);
+    tx.needsUpdate = true; };
+  draw(); if (document.fonts && document.fonts.load) Promise.all([document.fonts.load('600 250px "IBM Plex Sans Arabic"', 'ثقافة'), document.fonts.load('400 120px "IBM Plex Sans Arabic"', 'Culture')]).then(draw, () => {});
+  SIGN_M = new THREE.MeshBasicMaterial({ map: tx, transparent: true, alphaTest: .02, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, side: THREE.DoubleSide });
+  return SIGN_M;
+}
 const glassMat = frost => new THREE.MeshPhysicalMaterial({ color: frost ? 0xf2f4f4 : 0xe8f0f0, transparent: true, opacity: frost ? .78 : .1, roughness: frost ? .6 : .02, metalness: 0,
   envMap: ENV, envMapIntensity: frost ? .2 : .9, depthWrite: false, side: THREE.DoubleSide });
 const GLASS = glassMat(false), FROST = glassMat(true);
 if (HAS_PROBES) { useProbe(GLASS, .9); useProbe(FROST, .2); }
+const HAZEL = new THREE.MeshBasicMaterial({ color: 0x6e4420, transparent: true, opacity: .9, envMap: ENV, reflectivity: .12 });
 const DOORS = [];
 // gloss by material where the exported constant roughness is off (the design renders show satin floors and polished stone)
 const GLOSS = { spc: .18, spc_ff: .18, marble_white: .14, marble_black: .12, lift_floor: .16, tile_conf: .22, white_lam: .3, acrylic_blue: .22, vinyl: .4,
@@ -133,6 +171,11 @@ async function setupLevel(k) {
     scene.userData.doorBrass = (typeof HAS_PROBES !== 'undefined' && HAS_PROBES && typeof useProbe === 'function') ? useProbe(M_, 1) : M_;
   }
   const doorBrass = () => scene.userData.doorBrass;
+  // washroom mirrors (client Option 2, 2026-12-08): a true mirror lit by the room's reflection probe; its baked lightmap read as a black hole
+  if (!scene.userData.mirror) {
+    const M_ = new THREE.MeshStandardMaterial({ color: new THREE.Color(.82, .84, .85), emissive: new THREE.Color(.07, .075, .08), metalness: 1, roughness: .04, envMap: ENV, envMapIntensity: 1, side: THREE.DoubleSide }); M_.name = 'mirror_probe';      // the pill faces point into the wall
+    scene.userData.mirror = (typeof HAS_PROBES !== 'undefined' && HAS_PROBES && typeof useProbe === 'function') ? useProbe(M_, 1) : M_;
+  }
   // luxury leather for the sofas (2026-12-05, the user: "change the sofas to luxurious leather sofas"): cognac aniline leather, its creases
   // in a normal map, a soft sheen from the room probe. The lounge sofas (library model: light baked in vertex colours, so the leather
   // colour rides the emissive channel times the vertex light) and the lobby banquette (lightmapped: a plain map swap).
@@ -192,15 +235,19 @@ async function setupLevel(k) {
     let g = o; while (g && !META.groups.hasOwnProperty(g.name) && !DN.has(g.name)) g = g.parent;
     const grp = g ? g.name : ''; const isDoor = !!(g && DN.has(g.name)); const mats = Array.isArray(o.material) ? o.material : [o.material];
     const out = mats.map(m0 => { let m = m0; const name = (m.name || '').replace(/\.\d+$/, '');
+      if (name === 'sign_lounge') return signMat();
       if (LOGO[name] !== undefined) return new THREE.MeshBasicMaterial({ color: LOGO[name], map: logoTex, transparent: true, alphaTest: .05, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+      if (name === 'glass_hazel') return HAZEL;      // CEO TV unit (client p35): two honey-brown glass panels, not clear glass
       if (/glass/i.test(name) || grp.endsWith('glass')) return /frost/i.test(name) ? FROST : GLASS;
       if (grp.endsWith('emit')) { const c = (m.emissive && m.emissive.getHex()) ? m.emissive : (m.color || new THREE.Color(1, 1, 1)); return new THREE.MeshBasicMaterial({ color: c, map: m.emissiveMap || m.map || null, toneMapped: false }); }
       if (isDoor && DN.get(g.name).kind === 'lift' && /steel/i.test(name)) return liftSteel();      // lift leaves: brushed stainless that reflects the lobby
-      if (isDoor && /brass/i.test(name)) return doorBrass();
+      if (/brass/i.test(name)) return doorBrass();      // every brass piece (pendants, pulls, trims): a baked metal reads black (rv2 m2/M9/M10)
+      if (name === 'mirror_c') return scene.userData.mirror;
       if ((META.vbake || []).includes(grp) && /^LeatherBlack/.test(name)) return LEA.v;      // sofa body and seat (the throw pillows stay cream fabric)
       if ((META.vbake || []).includes(grp) && /fidle fig leaf/.test(name)) { const b_ = vcol(m); b_.color.multiply(new THREE.Color(.6, .66, .52)); return b_; }      // fiddle-leaf fig: deep natural green, not a bright plastic one
       if (isDoor || (META.vbake || []).includes(grp)) return vcol(m);
-      m = own(m, grp); if (L.LM[grp]) { m.lightMap = L.LM[grp]; m.lightMapIntensity = K * Math.PI; }
+      m = own(m, grp); if (/_dk$/.test(name) && !m.userData.dk) { m.color.multiplyScalar(.17); if ('sheen' in m) m.sheen = 0; m.userData.dk = 1; }      // director carpet: charcoal (rv2 M2)
+      if (L.LM[grp]) { m.lightMap = L.LM[grp]; m.lightMapIntensity = K * Math.PI; }
       m.envMap = ENV; m.envMapIntensity = (m.roughness < .45 || m.metalness > .5) ? .45 : 0.0; if (m.map) m.map.anisotropy = HI ? 8 : 4;
       if (HAS_PROBES && !m.userData.probe) { m.userData.probe = 1; const g_ = GLOSS[name]; if (g_ !== undefined) m.roughness = m.roughnessMap ? Math.min(1, g_ / .55) : g_; useProbe(m, 1); }
       if (name === 'metal_black') { m.metalness = 0; m.color.setScalar(.015); }   // TV fronts and black trims: a black metal with colour .01 reflects nothing and read as a hole in the wall (QA reviewer); glossy black glass instead
@@ -246,7 +293,7 @@ async function setupLevel(k) {
   L.STAIRS = (META.stairs || []).map((S, i) => ({ ...S, lv: k, main: k === 'g' && i === 0 }));
 }
 LV.f.STAIRS = [];
-await setupLevel('g'); if (FIRST_F) await setupLevel('f');
+await setupLevel('g'); if (FIRST_F) await setupLevel('f'); phase(.84, .93);
 // ---------------------------------------------------------------- probes at runtime
 const PROBE_CACHE = MOB ? 5 : 10;
 const PROBES = { g: [], f: [] }; let probeCur = null, probeWant = null; const probeCache = new Map();
@@ -386,7 +433,115 @@ for (const S of LV.f.STAIRS || []) {
   door.name = 'roofdoor'; LV.f.root.add(door); headHouses.push(door);
 }
 }
-if (FIRST_F) { buildFF(); addLifts('f'); LV.f.ready = true; }
+// ---- smart glass (2026-12-08, client file p62: "glazed wall to be PDLC / smart glass, switchable from clear to frosted"): the executive
+// meeting room's glazing gets its own material and a switch that shows while the visitor is in or beside the room
+const EMR = [50.74, 31.96, 58.06, 37.28];                                         // room box, DWG frame of the first floor
+let PDLC = null, pdlcOn = false, pdlcT = 0;
+const pdlcBtn = document.createElement('button'); pdlcBtn.className = 'pill'; pdlcBtn.textContent = 'تعتيم الزجاج الذكي';
+pdlcBtn.style.cssText = 'position:fixed;left:50%;bottom:86px;transform:translateX(-50%);z-index:25;opacity:0;pointer-events:none;transition:opacity .3s;padding:9px 18px;border-radius:20px;border:1px solid rgba(255,255,255,.35);background:rgba(10,16,24,.72);color:#fff;font:14px system-ui,sans-serif;cursor:pointer';
+document.body.appendChild(pdlcBtn);
+function addSign() {                                                             // the lounge sign (rv2 M12) on the east wall x 58.22, centred y 10.95, z 1.76
+  if (!LV.f.root || LV.f.sign) return; LV.f.root.updateMatrixWorld(true);
+  const s = new THREE.Mesh(new THREE.PlaneGeometry(2.2, .62), signMat()); s.name = 'lounge_sign';
+  const wp = new THREE.Vector3(58.196 - LV.f.dx, LV.f.z + 1.76, -10.95), q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2);
+  LV.f.root.add(s); s.position.copy(LV.f.root.worldToLocal(wp)); const rq = new THREE.Quaternion(); LV.f.root.getWorldQuaternion(rq); s.quaternion.copy(rq.invert().multiply(q));
+  s.renderOrder = 2; LV.f.sign = s;
+  // the first floor is the top floor: its ceiling is a thin plane right at the wall tops, and the live sun's shadow bias (~12 cm) let a
+  // thin strip of sun in under it along every wall (read as a perimeter cove line, client p30/p53, rv2 C4/C5). An unseen roof 35 cm
+  // above the ceiling, over the ceiling's footprint only, casts the shadow instead (the windows' sun passes below it).
+  const cg = LV.f.groups && LV.f.groups.g_ceil;
+  if (cg) { const bb = new THREE.Box3().setFromObject(cg), sz = bb.getSize(new THREE.Vector3()), ct = bb.getCenter(new THREE.Vector3());
+    const rm = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }); rm.name = 'roof_shadow';
+    const r = new THREE.Mesh(new THREE.BoxGeometry(sz.x, .2, sz.z), rm); r.name = 'roof_shadow'; r.castShadow = true; r.receiveShadow = false;
+    LV.f.root.add(r); r.position.copy(LV.f.root.worldToLocal(new THREE.Vector3(ct.x, bb.max.y + .45, ct.z))); r.updateMatrixWorld(); }
+}
+function setupPDLC() {                                                           // the floor's glass is one merged mesh: the room's panes are split off
+  if (!LV.f.root) return; const dx = LV.f.dx, v = new THREE.Vector3(); let n = 0;
+  PDLC = GLASS.clone(); PDLC.userData = {}; LV.f.root.updateMatrixWorld(true); const todo = [];
+  LV.f.root.traverse(o => { if (o.isMesh && (o.material === GLASS || o.material === FROST) && o.geometry.index) todo.push(o); });      // the frosted band switches too (rv2 M11)
+  for (const o of todo) {
+    const g = o.geometry, ix = g.index.array, pos = g.attributes.position, keep = [], take = [];
+    for (let t = 0; t < ix.length; t += 3) {
+      let cx = 0, cz = 0; for (let k = 0; k < 3; k++) { v.fromBufferAttribute(pos, ix[t + k]).applyMatrix4(o.matrixWorld); cx += v.x / 3; cz += v.z / 3; }
+      const x = cx + dx, y = -cz; ((x > EMR[0] - .4 && x < EMR[2] + .4 && y > EMR[1] - .4 && y < EMR[3] + .4) ? take : keep).push(ix[t], ix[t + 1], ix[t + 2]);
+    }
+    if (!take.length) continue;
+    const g2 = g.clone(); g2.setIndex(take); g2.clearGroups(); g.setIndex(keep); g.clearGroups();
+    const m2 = new THREE.Mesh(g2, PDLC); m2.name = o.name + '_pdlc'; m2.renderOrder = o.renderOrder; m2.position.copy(o.position); m2.quaternion.copy(o.quaternion); m2.scale.copy(o.scale);
+    m2.castShadow = o.castShadow; m2.receiveShadow = o.receiveShadow; o.parent.add(m2); n += take.length / 3;
+  }
+  if (!n) PDLC = null;
+}
+function pdlcSet(on) { pdlcOn = on; pdlcBtn.textContent = on ? 'إلغاء تعتيم الزجاج' : 'تعتيم الزجاج الذكي'; pdlcT = performance.now(); }
+pdlcBtn.addEventListener('click', e => { e.stopPropagation(); pdlcSet(!pdlcOn); });
+function pdlcFrame() {
+  if (!PDLC) return; const k = Math.min(1, (performance.now() - pdlcT) / 450), f = pdlcOn ? k : 1 - k;        // 0 clear .. 1 frosted
+  PDLC.opacity = GLASS.opacity + (FROST.opacity - GLASS.opacity) * f; PDLC.roughness = GLASS.roughness + (FROST.roughness - GLASS.roughness) * f;
+  PDLC.color.copy(GLASS.color).lerp(FROST.color, f); PDLC.envMapIntensity = GLASS.envMapIntensity + (FROST.envMapIntensity - GLASS.envMapIntensity) * f;
+  const near = P.lv === 'f' && !P.st && P.x + LV.f.dx > EMR[0] - 2.5 && P.x + LV.f.dx < EMR[2] + 2.5 && P.y > EMR[1] - 2.5 && P.y < EMR[3] + 2.5;
+  pdlcBtn.style.opacity = near ? 1 : 0; pdlcBtn.style.pointerEvents = near ? 'auto' : 'none';
+  slideFrame(near);
+}
+// ---- sliding panels (2026-12-08, client file p62: "all panels of the meeting room to be slidable to the side to allow merging this
+// room with the lounge in a single open space; one panel only (door panel) to be fixed"). The south glazing (y 31.98) has four 1 m panes
+// between mullions at x 52.7 .. 56.7, a fixed piece west of them and the door east. The panes (glass, frosted band, mullions) slide west
+// and stack on the first one; the walk grid opens along the wall while they are open.
+const SLW = [52.7, 56.7, 31.8, 32.16];
+let SLIDE = [], slideOn = false, slideT = -1e9, slideOpenCells = null;
+const slideBtn = document.createElement('button'); slideBtn.className = 'pill'; slideBtn.textContent = 'فتح الألواح المنزلقة';
+slideBtn.style.cssText = pdlcBtn.style.cssText.replace('bottom:86px', 'bottom:132px'); document.body.appendChild(slideBtn);
+function setupSlide() {
+  if (!LV.f.root || SLIDE.length) return; const dx = LV.f.dx, z0 = LV.f.z, v = new THREE.Vector3(); LV.f.root.updateMatrixWorld(true);
+  const users = new Map(); LV.f.root.traverse(o => { if (o.isMesh) users.set(o.geometry, (users.get(o.geometry) || 0) + 1); });
+  const todo = []; LV.f.root.traverse(o => { if (o.isMesh && o.geometry.index && /^(ffv_|DF_)/.test(o.name)) todo.push(o); });
+  for (const o of todo) {
+    const pos = o.geometry.attributes.position, ix = o.geometry.index.array, keep = [], take = [[], [], [], []]; let moved = 0;
+    for (let t = 0; t < ix.length; t += 3) {
+      let ok = true, cx = 0, xa = 1e9, xb = -1e9;
+      for (let k = 0; k < 3; k++) { v.fromBufferAttribute(pos, ix[t + k]).applyMatrix4(o.matrixWorld); const X = v.x + dx, Y = -v.z; cx += X / 3; xa = Math.min(xa, X); xb = Math.max(xb, X); if (!(X > SLW[0] - .06 && X < SLW[1] + .04 && Y > SLW[2] && Y < SLW[3] && v.y > z0 - .02 && v.y < z0 + 3.02)) ok = false; }
+      if (xb - xa > 1.06) ok = false;                                             // tracks and heads running along the wall stay
+      const i = Math.floor(cx - SLW[0] + .03);
+      if (ok && i >= 1 && i <= 3) { take[i].push(ix[t], ix[t + 1], ix[t + 2]); moved++; } else keep.push(ix[t], ix[t + 1], ix[t + 2]);
+    }
+    if (!moved) continue;
+    if (users.get(o.geometry) > 1) o.geometry = o.geometry.clone();
+    const g = o.geometry;
+    for (let i = 1; i <= 3; i++) {
+      if (!take[i].length) continue;
+      const g2 = g.clone(); g2.setIndex(take[i]); g2.clearGroups();
+      const m2 = new THREE.Mesh(g2, o.material); m2.name = o.name + '_slide' + i; m2.renderOrder = o.renderOrder; m2.position.copy(o.position); m2.quaternion.copy(o.quaternion); m2.scale.copy(o.scale);
+      m2.castShadow = o.castShadow; m2.receiveShadow = o.receiveShadow; o.parent.add(m2); SLIDE.push({ m: m2, i, p: m2.position.clone() });
+    }
+    g.setIndex(keep); g.clearGroups();
+  }
+}
+function slideCells(open) {                                                     // walk grid along the wall: cleared while open, put back when closing
+  const G = LV.f.G; if (!G || !G.D) return;
+  const i0 = Math.floor((SLW[0] + 1.05) * G.res), i1 = Math.floor((SLW[1] - .05) * G.res), j0 = G.h - 1 - Math.floor((SLW[3] + .2) * G.res), j1 = G.h - 1 - Math.floor((SLW[2] - .2) * G.res);
+  if (open && !slideOpenCells) {
+    slideOpenCells = { a: [], D: [] };
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const k = j * G.w + i; slideOpenCells.a.push([k, G.a[k]]); G.a[k] = 0; }
+    // clearance map round the opening, recomputed from the grid (capped at 13 cells, far above the walker's radius)
+    const M = 13;
+    for (let j = j0 - M; j <= j1 + M; j++) for (let i = i0 - M; i <= i1 + M; i++) {
+      if (i < 0 || j < 0 || i >= G.w || j >= G.h) continue; const k = j * G.w + i; let d = M;
+      for (let jj = Math.max(0, j - M); jj <= Math.min(G.h - 1, j + M); jj++) for (let ii = Math.max(0, i - M); ii <= Math.min(G.w - 1, i + M); ii++)
+        if (G.a[jj * G.w + ii]) { const e = Math.hypot(ii - i, jj - j); if (e < d) d = e; }
+      slideOpenCells.D.push([k, G.D[k]]); G.D[k] = d;
+    }
+  } else if (!open && slideOpenCells) { for (const [k, a] of slideOpenCells.a) G.a[k] = a; for (const [k, d] of slideOpenCells.D) G.D[k] = d; slideOpenCells = null; }
+}
+slideBtn.addEventListener('click', e => { e.stopPropagation(); slideOn = !slideOn; slideT = performance.now(); slideBtn.textContent = slideOn ? 'إغلاق الألواح المنزلقة' : 'فتح الألواح المنزلقة'; if (!slideOn) slideCells(false); else setTimeout(() => { if (slideOn) slideCells(true); }, 1650); });
+function slideFrame(near) {
+  if (!SLIDE.length) return;
+  slideBtn.style.opacity = near ? 1 : 0; slideBtn.style.pointerEvents = near ? 'auto' : 'none';
+  const k = Math.min(1, (performance.now() - slideT) / 1600); if (k >= 1 && slideFrame.done === slideOn) return;
+  const e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2, f = slideOn ? e : 1 - e;
+  for (const s of SLIDE) { s.m.position.set(s.p.x - s.i * f, s.p.y, s.p.z - s.i * .035 * f); }
+  if (k >= 1) { slideFrame.done = slideOn; if (slideOn) slideCells(true); }
+  else slideFrame.done = null;
+}
+if (FIRST_F) { buildFF(); addLifts('f'); LV.f.ready = true; setupPDLC(); setupSlide(); addSign(); }
 // ---------------------------------------------------------------- geometry queries (x, y in the ground-floor frame)
 const RAD = .24;
 const blockedL = (L, x, y) => { const G = L.G, xx = x + L.dx; if (!G) return true; const i = Math.floor(xx * G.res), j = G.h - 1 - Math.floor(y * G.res); if (i < 0 || j < 0 || i >= G.w || j >= G.h) return true; return G.a[j * G.w + i] === 1; };
@@ -559,6 +714,7 @@ function tryMove(nx, ny) {
 }
 let roomCur = null; const roomEl = document.getElementById('room'), flrEl = document.getElementById('flr');
 function hud() {
+  pdlcFrame();
   const lvNow = P.z > 2.6 ? 'f' : 'g';
   const r = P.st ? ['الدرج', 'Stair'] : roomAt(P.lv, P.x, P.y); const key = r[0] + r[1];
   if (key !== roomCur) { roomCur = key; roomEl.classList.add('fade'); setTimeout(() => { roomEl.querySelector('.ar').textContent = r[0]; roomEl.querySelector('.en').textContent = r[1]; roomEl.classList.remove('fade'); }, 250); }
@@ -638,6 +794,7 @@ document.getElementById('planBtn').onclick = togglePlan; document.getElementById
 document.querySelectorAll('[data-pf]').forEach(b => b.onclick = () => drawPlan(b.dataset.pf));
 await FX.setup(LV); FX.bind({ P, DOORS, LIFTS, PU });
 // ---------------------------------------------------------------- warm-up and loop
+phase(.93, .995); await new Promise(r => setTimeout(r, 40));          // let the bar paint before the long synchronous compile
 const hintEl = document.getElementById('hint'); function hideHint() { hintEl.style.opacity = 0; }
 scene.traverse(o => { if (o.isMesh) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { for (const k of ['map', 'lightMap']) if (m[k] && renderer.initTexture) renderer.initTexture(m[k]); }); });
 if (HAS_PROBES) { const p0 = probeFor(P.lv, P.x, P.y); if (p0) { const t0 = await probeLoad(p0); if (t0) probeApply(p0, t0); } }
@@ -654,9 +811,9 @@ function frame(now) { requestAnimationFrame(frame); const raw = (now - last) / 1
   if (running && !RUN0) RUN0 = performance.now(); if (raw < .5 && running && performance.now() - RUN0 > 6000) { slowSum += raw; slowN++; slowT += raw; if (slowT > 2.5) { const avg = slowSum / slowN; slowT = slowSum = slowN = 0;      // long frames: render fewer pixels
     if (avg > .036 && PR > .8) { PR = Math.max(.8, PR - .2); renderer.setPixelRatio(PR); renderer.setSize(innerWidth, innerHeight, false); } } } if (!running) return; step(dt); place(); cull(); hud(); FX.render(typeof dt === 'number' ? dt : 1 / 30); }
 requestAnimationFrame(frame);
-setProg(1); const enter = document.getElementById('enter'); document.getElementById('veil').classList.add('ready'); enter.classList.add('on');
-enter.onclick = () => { document.getElementById('veil').classList.add('off'); setTimeout(hideHint, 6000); };
-window.__walk = { FX, P, keys, step, place, draw: () => { place(); cull(); hud(); FX.render(typeof dt === 'number' ? dt : 1 / 30); }, jump: id => jump(NODES.find(n => n.id === id)),
+if (BYTES_T) window.fetch = fetch0; clearInterval(phaseT); setProg(1); const enter = document.getElementById('enter'); document.getElementById('veil').classList.add('ready'); enter.classList.add('on');
+enter.onclick = () => { enter.classList.remove('on'); document.getElementById('veil').classList.add('off'); setTimeout(hideHint, 6000); };
+window.__walk = { FX, P, BYTES, BYTES_T, keys, step, place, draw: () => { place(); cull(); hud(); FX.render(typeof dt === 'number' ? dt : 1 / 30); }, jump: id => jump(NODES.find(n => n.id === id)),
   tp: (lv, x, y, yaw = 0, pitch = -.04) => { P.lv = lv; P.st = null; P.x = x - LV[lv].dx; P.y = y; P.z = LV[lv].z; zs = P.z; P.vx = P.vy = 0; setYawFromAz(yaw); P.pitch = P.tpitch = pitch; }, GPU, renderer, scene, cam, LV, DOORS, LIFTS, ride, ktx2, TIER, get PR() { return PR; }, PROBES, PROBE_MATS, PU, probeFor, get probe() { return probeCur; }, walkTo, AUTO, tryMove, freeLevel, hmS };
 // ---------------------------------------------------------------- the first floor, loaded behind the ground floor
 // its shaders are built off the walk's frames where the browser can (parallel compile); most share the ground floor's programs anyway
@@ -675,7 +832,7 @@ async function loadFF() {
   if (!LV.f.gltf) LV.f.gltf = await loadGlbR('f');
   LV.f.state = 'prep';
   if (LV.f.root && !LV.f.G) { scene.remove(LV.f.root); LV.f.root = null; for (let i = DOORS.length - 1; i >= 0; i--) if (DOORS[i].lv === 'f') DOORS.splice(i, 1); }
-  if (!LV.f.root) { await setupLevel('f'); buildFF(); addLifts('f'); }
+  if (!LV.f.root) { await setupLevel('f'); buildFF(); addLifts('f'); setupPDLC(); setupSlide(); addSign(); }
   LV.f.root.traverse(o => { if (o.isMesh) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { for (const k of ['map', 'lightMap']) if (m[k] && renderer.initTexture) renderer.initTexture(m[k]); }); });
   try { LV.f.root.visible = true; const cp_ = renderer.compileAsync(LV.f.root, cam, scene); LV.f.root.visible = false;
     await Promise.race([cp_, wait(5000)]); } catch (e) { LV.f.root.visible = false; console.warn('first floor compile', e); }
