@@ -4,7 +4,7 @@ import * as THREE from './lib187/three.module.js';
 import { GLTFLoader } from './lib187/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from './lib187/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from './lib187/addons/loaders/KTX2Loader.js';
-import { createFX } from './gpu_v2.js?v=1796767040';
+import { createFX } from './gpu_v2.js?v=1796774496';
 import * as G from './lib187/three.webgpu.js';
 // phones (iPhone Safari above all) get a lighter build: half-size lightmaps, 512 px textures; errors show on the entry screen instead of a blank page
 const MOB = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
@@ -290,7 +290,21 @@ async function setupLevel(k) {
       if (j < h - 1) { d = Math.min(d, D[q + w] + 1); if (i < w - 1) d = Math.min(d, D[q + w + 1] + R2); if (i > 0) d = Math.min(d, D[q + w - 1] + R2); } else d = Math.min(d, 1);
       D[q] = d; }
     L.G.D = D; }
-  L.STAIRS = (META.stairs || []).map((S, i) => ({ ...S, lv: k, main: k === 'g' && i === 0 }));
+  L.STAIRS = (META.stairs || []).map((S, i) => trimStair({ ...S, region: S.region.slice(), lv: k, main: k === 'g' && i === 0 }));
+}
+// (2026-12-09, QA walk check) the emergency stairs' height maps have a 0.3 m strip without heights along the foot of the flight,
+// inside the region: the walker stood on the floor at the region's edge and could not step onto the first tread. Edge lines of
+// the region with (nearly) no heights are trimmed off, so the floor meets the first tread.
+function trimStair(S) {
+  const r = S.region, hv = (x, y) => { const i = Math.floor((x - S.box[0]) * S.res), j = Math.floor((y - S.box[1]) * S.res); return (i < 0 || j < 0 || i >= S.w || j >= S.h) ? -1 : S.hm[j * S.w + i]; };
+  const st = 1 / S.res, emptyX = x => { let n = 0, e = 0; for (let y = r[1] + st / 2; y < r[3]; y += st) { n++; if (hv(x, y) < 0) e++; } return n && e / n > .5; };
+  const emptyY = y => { let n = 0, e = 0; for (let x = r[0] + st / 2; x < r[2]; x += st) { n++; if (hv(x, y) < 0) e++; } return n && e / n > .5; };
+  let k;                                                                   // a trimmed side gives one cell more: the tread's own edge cell is often half empty
+  for (k = 0; k < 10 && emptyX(r[2] - st / 2); k++) r[2] -= st; if (k) r[2] -= st;
+  for (k = 0; k < 10 && emptyX(r[0] + st / 2); k++) r[0] += st; if (k) r[0] += st;
+  for (k = 0; k < 10 && emptyY(r[3] - st / 2); k++) r[3] -= st; if (k) r[3] -= st;
+  for (k = 0; k < 10 && emptyY(r[1] + st / 2); k++) r[1] += st; if (k) r[1] += st;
+  return S;
 }
 LV.f.STAIRS = [];
 await setupLevel('g'); if (FIRST_F) await setupLevel('f'); phase(.84, .93);
@@ -560,7 +574,8 @@ function freeStair(S, x, y, zabs) {
   for (let i = 0; i < 9; i++) { const a = i * Math.PI / 4, r = i === 8 ? 0 : RAD * .8, px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
     // at the top of the main stair, off the flights, you stand on the first floor: its walls apply, not the ground floor's
     // (the first floor's void edge and the stair region do not meet exactly: a few cm of margin so the top step is never a trap)
-    if (S.main && zabs > 4.0 && !inReg(S, px, py, .07)) { if (blockedL(LV.f, px, py)) return false; continue; }
+    // (2026-12-09) so too at the top of the ground floor's emergency stairs
+    if ((S.main || S.lv === 'g') && zabs > 4.0 && !inReg(S, px, py, S.main ? .07 : 0)) { if (blockedL(LV.f, px, py)) return false; continue; }
     // high on the flights the ground-floor walls below (under the landing) do not apply: the height map rules there
     if (blockedL(L, px, py) && !(zabs - L.z > 3.0 && inReg(S, px, py))) return false; const h = hmS(S, px, py);
     if (inReg(S, px, py) || zabs - L.z > 1) { if (h < 0 || Math.abs(L.z + h - zabs) > .45) return false; } }
@@ -696,6 +711,8 @@ function tryMove(nx, ny) {
     // (2026-12-07, the client: "the stair takes you up but not down"): the first in-region step under the landing is 4.18-4.35 m,
     // which the old 0.2 m test refused, so the walker stopped at the top. Same 0.45 m tolerance as on the flights.
     if (P.lv === 'f') { const S = LV.g.STAIRS[0], h_ = S ? hmS(S, nx, ny) : -1; if (S && h_ > 3.9 && Math.abs(h_ - 4.5) < .45 && freeStair(S, nx, ny, h_)) { P.st = S; P.lv = 'g'; P.x = nx; P.y = ny; P.z = h_; return true; } }
+    // (2026-12-09) from the first floor across the emergency stair's landing strip down onto the ground floor flight
+    if (P.lv === 'f') for (const T of LV.g.STAIRS) if (!T.main && inReg(T, nx, ny, RAD + .3) && landing(T, nx, ny)) return true;
     if (nx !== P.x && freeLevel(P.lv, nx, P.y)) { P.x = nx; return true; }
     if (ny !== P.y && freeLevel(P.lv, P.x, ny)) { P.y = ny; return true; }
     return false;
@@ -706,11 +723,24 @@ function tryMove(nx, ny) {
       if (P.z - L.z < .35 && !inReg(S, x, y, RAD) && freeLevel(S.lv, x, y, RAD * .6)) { P.st = null; P.lv = S.lv; P.x = x; P.y = y; P.z = L.z; return true; }
       if (S.main && P.z > 4.3 && freeLevel('f', x, y, RAD * .6)) { P.st = null; P.lv = 'f'; P.x = x; P.y = y; P.z = LV.f.z; return true; }
     }
-    const h = (inReg(S, x, y) || P.z - L.z > 1) ? hmS(S, x, y) : 0; if (h < 0) return false; const z = L.z + h;
-    if (Math.abs(z - P.z) > .45 || !freeStair(S, x, y, z)) return false;
+    const h = (inReg(S, x, y) || P.z - L.z > 1) ? hmS(S, x, y) : 0; if (h < 0) return landing(S, x, y); const z = L.z + h;
+    if (Math.abs(z - P.z) > .45 || !freeStair(S, x, y, z)) return landing(S, x, y);
     P.x = x; P.y = y; P.z = z; return true;
   };
   return go(nx, ny) || (nx !== P.x && go(nx, P.y)) || (ny !== P.y && go(P.x, ny));
+}
+// (2026-12-09, QA walk check) the emergency stairs: the ground floor flight ends at first floor height in the same stairwell where the first
+// floor flight starts, and neither height map covers the landing strip between them. At first floor height a walker crosses that strip on the
+// first floor's walls (its distance field), then steps onto the first floor, onto the first floor flight, or down onto the ground floor flight.
+function landing(S, x, y) {
+  if (S.main || !LV.f.G || !LV.g.G) return false;
+  const Lf = LV.f, Gf = Lf.G, atF = S.lv === 'g' ? P.z > 4.3 : P.z - Lf.z < .35; if (!atF) return false;
+  const i = Math.floor((x + Lf.dx) * Gf.res), j = Gf.h - 1 - Math.floor(y * Gf.res);
+  if (i < 0 || j < 0 || i >= Gf.w || j >= Gf.h || (Gf.D[j * Gf.w + i] - .5) / Gf.res < .1) return false;
+  for (const k of ['g', 'f']) for (const T of LV[k].STAIRS) { if (T.main || !inReg(T, x, y)) continue; const h = hmS(T, x, y), z = LV[k].z + h;
+    if (h >= 0 && Math.abs(z - P.z) < .45) { P.st = T; P.lv = k; P.x = x; P.y = y; P.z = z; return true; } }
+  if (!Lf.STAIRS.some(T => inReg(T, x, y))) { P.st = null; P.lv = 'f'; P.x = x; P.y = y; P.z = Lf.z; return true; }
+  P.x = x; P.y = y; P.st = S; P.lv = S.lv; return true;                    // on the landing strip: keep the height
 }
 let roomCur = null; const roomEl = document.getElementById('room'), flrEl = document.getElementById('flr');
 function hud() {
